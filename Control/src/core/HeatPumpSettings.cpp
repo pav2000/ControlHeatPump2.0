@@ -635,6 +635,8 @@ void HeatPump::resetSettingHP()
 
 	startWait = false;                              // Начало работы с ожидания
 	onBoiler = false;                               // Если true то идет нагрев бойлера
+	if(onSalmonella)
+		journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Обеззараживание прервано сбросом настроек");
 	onSalmonella = false;                           // Если true то идет Обеззараживание
 	command = pEMPTY;                               // Команд на выполнение нет
 	CommandQueue_Init(&cmdq);
@@ -658,6 +660,7 @@ void HeatPump::resetSettingHP()
 	DateTime.saveTime = 0;                          // дата и время сохранения настроек в eeprom
 	startCompressor = 0;                            // время пуска компрессора
 	stopCompressor = 0;                             // время останова компрессора
+	stopBoilerDischarge("сброс настроек");
 	offBoiler = 0;                                  // время выключения нагрева ГВС ТН (необходимо для переключения на другие режимы на ходу)
 	startDefrost = 0;                               // время срабатывания датчика разморозки
 	timeNTP = 0;                                    // Время обновления по NTP в тиках (0-сразу обновляемся)

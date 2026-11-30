@@ -489,7 +489,6 @@ class HeatPump
    uint16_t get_flags() { return Option.flags; }					  // Все флаги
    void     updateNextion(bool need_init);                             // Обновить настройки дисплея
   
-   void set_HP_error_state() { Status.State = pERROR_HP; }
    inline void  set_HP_OFF(){SETBIT0(motoHour.flags,fMH_ON);Status.State=pOFF_HP;}// Сброс флага включения ТН
    inline void  set_HP_ON(){SETBIT1(motoHour.flags,fMH_ON);Status.State=pWORK_HP;}// Установка флага включения ТН
    inline bool  get_HP_ON() {return GETBIT(motoHour.flags,fMH_ON);}           // Получить значение флага включения ТН
@@ -643,6 +642,7 @@ class HeatPump
     volatile bool boilerTempBlocked = false; // Блокировка ГВС, читается из задач управления и веба.
     int16_t boilerTripLimit = 0;             // Предел TBOILER при срабатывании, в сотых °C.
     void compressorOFF();                 // попытка выключить компрессор  с учетом всех защит
+    void stopBoilerDischarge(const char *reason); // Закрыть интервал сброса тепла с причиной
     boolean check_compressor_pause();     // проверка на паузу между включениями
     int8_t check_crc16_eeprom(int32_t addr, uint16_t size);// Проверить контрольную сумму в EEPROM для данных на выходе ошибка, длина определяется из заголовка
     boolean setState(TYPE_STATE_HP st);   // установить состояние теплового насоса
@@ -678,6 +678,7 @@ class HeatPump
     uint32_t startCompressor;             // пуск компрессора (для обеспечения минимального времени работы)
     uint32_t stopCompressor;              // останов компрессора (для обеспечения паузы)
     uint32_t offBoiler;                   // выключение нагрева ГВС ТН (необходимо для переключения на другие режимы на ходу)
+    bool     dischargeActive = false;     // Идёт сброс тепла в СО
     uint32_t startDefrost;                // время срабатывания датчика разморозки
     uint8_t  defrostFails;                // сколько оттаек подряд не закончилось за DEFROST_WAIT_MAX
     uint32_t startSalmonella;             // время начала обеззараживания

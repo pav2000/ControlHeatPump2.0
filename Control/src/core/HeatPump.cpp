@@ -272,8 +272,12 @@ bool HeatPump::stopForError()
 		irqRestore(irq);
 		return stopped;
 	}
+	const bool compressorWasOn = is_compressor_on();
 	if(compressor_emergency_off()) {
 		set_stopCompressor();
+		if(compressorWasOn)
+			journal.event(Journal::Stamp::Time, "COMP", "OFF", "Аварийный останов компрессора");
+		stopBoilerDischarge("аварийный останов");
 		const uint32_t irq = irqSave();
 		activeError.stopFailed = false;
 		irqRestore(irq);
@@ -395,7 +399,7 @@ void HeatPump::process_error(void)
 	if(act == ERR_ACT_Repeat) sendCommand(pREPEAT);     // Повторный пуск ТН
 	else if(act == ERR_ACT_Stop) sendCommand(pSTOP);    // Останов без попыток пуска
 
-	if(get_State() == pSTARTING_HP) set_HP_error_state();   // Ошибка во время старта
+	if(get_State() == pSTARTING_HP) setState(pERROR_HP);   // Ошибка во время старта
 }
 
 void HeatPump::initHeatPump()
@@ -495,6 +499,10 @@ boolean HeatPump::setState(TYPE_STATE_HP st)
 	case pSTARTING_HP:
 	case pSTOPING_HP:
 		Status.State = st;
+		break;
+	case pERROR_HP:
+		Status.State = st;
+		journal.event(Journal::Stamp::Time, "HP", "ERROR", "ТН перешёл в состояние «Ошибка»");
 		break;
 	default:
 		Status.State = pERROR_HP;
@@ -860,6 +868,10 @@ boolean HeatPump::switchBoiler(boolean b)
 // Не забываем что здесь устанавливается onBoiler, по этому сначала вызывается Pumps потом switchBoiler
 void HeatPump::Pumps(boolean b, uint16_t d)
 {
+	const bool inWas  = dRelay[PUMP_IN].get_Relay();
+	const bool outWas = dRelay[PUMP_OUT].get_Relay();
+	const bool inPresent  = dRelay[PUMP_IN].get_present();
+	const bool outPresent = dRelay[PUMP_OUT].get_present();
 	journal.jprintf(" Pumps(%d), modWork: %X\n", b, get_modWork());
 
 #ifdef R3WAY           // Если определен трехходовой то в начале переключаем его (при выключении что бы остыл теплообменник)
@@ -906,6 +918,31 @@ if(b && (get_modWork() & pBOILER)){
    		SETBIT0(flags, fHP_BoilerTogetherHeat);
    	}
 
+	const bool inNow  = dRelay[PUMP_IN].get_Relay();
+	const bool outNow = dRelay[PUMP_OUT].get_Relay();
+	const bool inOn   = !inWas  && inNow;
+	const bool outOn  = !outWas && outNow;
+	const bool inOff  =  inWas  && !inNow;
+	const bool outOff =  outWas && !outNow;
+
+	if(inOn || outOn) {
+		const char *text;
+		if(inOn && outOn)      text = "Насосы входного и выходного контуров включены";
+		else if(inOn)          text = outPresent && outNow ? "Насос входного контура включён, выходной был включён ранее"
+		                                                   : "Насос входного контура включён";
+		else                   text = inPresent && inNow ? "Насос выходного контура включён, входной был включён ранее"
+		                                                 : "Насос выходного контура включён";
+		journal.event(Journal::Stamp::Time, "PUMPS", "ON", "%s", text);
+	}
+	if(inOff || outOff) {
+		const char *text;
+		if(inOff && outOff)    text = "Насосы входного и выходного контуров выключены";
+		else if(inOff)         text = outPresent && !outNow ? "Насос входного контура выключен, выходной был выключен ранее"
+		                                                    : "Насос входного контура выключен";
+		else                   text = inPresent && !inNow ? "Насос выходного контура выключен, входной был выключен ранее"
+		                                                  : "Насос выходного контура выключен";
+		journal.event(Journal::Stamp::Time, "PUMPS", "OFF", "%s", text);
+	}
 }
 // Сброс инвертора если он стоит в ошибке, проверяется наличие инвертора и проверка ошибки после сброса
 // Проводится различный сброс в зависимости от конфигурации
@@ -1063,10 +1100,13 @@ xGoWait:
 	    if(get_workPump()) journal.jprintf(" %s: Pumps in pause %s. . .\n",(char*)__FUNCTION__, "OFF");
 	}
 
+	stopBoilerDischarge("начат пуск ТН");
 	offBoiler = 0;                                         // Бойлер никогда не выключался
 #ifdef DEFROST
 	defrostFails = 0;                                      // счёт неудачных оттаек - заново
 #endif
+	if(onSalmonella)
+		journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Обеззараживание прервано пуском ТН");
 	onSalmonella = false;                                  // Если true то идет Обеззараживание
 	onBoiler = false;                                      // Если true то идет нагрев бойлера
 	SETBIT0(flags, fHP_BoilerTogetherHeat);
@@ -1421,7 +1461,10 @@ MODE_COMP  HeatPump::UpdateBoiler()
 		if(Status.prev == pBdis) {
 			if(offBoiler + Prof.Boiler.Reset_Time < Uptime_s()) {
 				switchBoiler(true);    // Переключиться на ходу на ГВС
-				journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Время сброса тепла истекло");
+				if(dischargeActive) {
+					dischargeActive = false;
+					journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла завершён");
+				}
 			} else {
 				Status.ret = pBdis;
 				return pCOMP_NONE;
@@ -1433,6 +1476,7 @@ MODE_COMP  HeatPump::UpdateBoiler()
 		{
 			switchBoiler(false);       // Переключиться на ходу на отопление
 			Status.ret = pBdis;
+			dischargeActive = true;
 			journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Начат сброс тепла на %d с", (int)Prof.Boiler.Reset_Time);
 			return pCOMP_NONE;
 		}
@@ -1798,7 +1842,6 @@ void HeatPump::vUpdate()
 			if(!startPump && get_modeHouse() != pOFF)  // Когда режим выключен (не отопление и не охлаждение), то насосы отопления крутить не нужно
 			{
 				startPump = true;                                 // Поставить признак запуска задачи насос
-				if(get_workPump()) log_Event("COMP", "PUMPS", "Насосы переведены в режим паузы");     // Включить задачу насос конденсатора выключение в переключении насосов
 			}
 			command_completed = Uptime_s(); // поменялся режим
 		}
@@ -1811,11 +1854,7 @@ void HeatPump::vUpdate()
 		}
 		if(!check_compressor_pause()) {
 			if(configHP(Status.modWork)) {                   // Конфигурируем насосы
-				const bool wasRunning = is_compressor_on();
 				compressorON();                              // Включаем компрессор
-				// ТН уже работал. Команда пуска компрессора начинает новый цикл после паузы.
-				if(!wasRunning && get_State() == pWORK_HP && is_compressor_on())
-					journal.event(Journal::Stamp::Time, "HP", "WORK", "Подана команда пуска компрессора");
 			}
 		}
 	}
@@ -1826,6 +1865,10 @@ void HeatPump::vUpdate()
 MODE_HP HeatPump::EvaluateWorkMode()
 {
 	MODE_HP ret = pOFF;
+	if(dischargeActive && Status.ret != pBdis) {
+		dischargeActive = false;
+		journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла завершён: изменился режим работы");
+	}
 	Status.prev = Status.ret;
 	Status.ret = pNone;           // не определено
 
@@ -2172,7 +2215,6 @@ void HeatPump::compressorON()
 		if (startPump)                                      // Проверка задачи насос - должен быть выключен
 		{
 			startPump=false;                               // Поставить признак останова задачи насос
-			if(get_workPump()) log_Event("COMP", "PUMPS", "Отменена пауза насосов перед пуском");
 		}
 	#ifdef DEFROST
 	  if(!(get_modWork() & pDEFROST))  // При разморозке есть лишние проверки
@@ -2235,6 +2277,7 @@ void HeatPump::compressorON()
 		irqRestore(irq);
 		if(!mayStart) return;
 		COMPRESSOR_ON;
+		journal.event(Journal::Stamp::Time, "COMP", "ON", "Подана команда пуска компрессора");
 		compressorStartInFlight = false;
 		if(activeError.code || (boilerStart && boilerHeatBlocked())) {
 			stopForError();
@@ -2294,8 +2337,9 @@ void HeatPump::compressorOFF()
 	command_completed = Uptime_s();
 	if(is_compressor_on()) {
 		COMPRESSOR_OFF;                                             // Компрессор выключить
+		journal.event(Journal::Stamp::Time, "COMP", "OFF", "Подана команда останова компрессора");
 	}
-
+	stopBoilerDischarge("останов компрессора");
 
 	PUMPS_OFF;                                                          // выключить насосы + задержка
 
@@ -2311,6 +2355,14 @@ void HeatPump::compressorOFF()
 		else journal.jprintf(" EEV close request failed\n");
 	}
 #endif
+}
+
+// Закрывает интервал сброса тепла, если он ещё открыт.
+void HeatPump::stopBoilerDischarge(const char *reason)
+{
+	if(!dischargeActive) return;
+	dischargeActive = false;
+	journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла прерван: %s", reason);
 }
 
 // ---- РАЗМОРОЗКА ВОЗДУШНИКА ----
@@ -2379,7 +2431,11 @@ void HeatPump::defrost()
 			      dRelay[PUMP_IN].set_OFF();                                        // выключаем вентилятор
 			     }
 		    }
-	    else  { raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);return; }           // ХА ХА  Работаем на охлаждение но при этом требуется разморозка - Это косяк Карл, но до сюда не доедит
+	    else  {
+	    	raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);
+	    	journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: ошибка конфигурации");
+	    	return;
+	    }           // ХА ХА  Работаем на охлаждение но при этом требуется разморозка - Это косяк Карл, но до сюда не доедит
 	  	
 	  }
 	  else  // Компрессор не работает - тяжелый случай все делаем руками
@@ -2411,6 +2467,7 @@ void HeatPump::defrost()
 	if(defrostTimeout) {                                                     // залипший датчик или неисправный испаритель: оттайки по кругу не нужны
 		if(++defrostFails >= DEFROST_FAILS_MAX) {
 			compressorOFF();
+			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
 			raise_Error(ErrorCatalog::Code::kDEFROST_TIMEOUT, "DEFROST", {}, defrostTimeout);                         // останов ТН
 			return;
 		}
@@ -2419,7 +2476,9 @@ void HeatPump::defrost()
 	compressorOFF();                                                         // выключить компрессор   Пока пусть будет так, в дальнейшем надо доработать
 	Watchdog_SleepHere(Option.delayDefrostOff*1000);                                     // Задержка путь стекут остатки воды    
 	// Таймаут уже зарегистрирован как отклонение или авария.
-	if(!defrostTimeout)
+	if(defrostTimeout)
+		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
+	else
 		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "%s",
 		              defrostInterrupted || activeError.code ? "Оттайка прервана" : "Оттайка завершена");
      

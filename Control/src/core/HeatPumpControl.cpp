@@ -153,7 +153,8 @@ bool HeatPump::takeUpdateLock()
 int8_t HeatPump::runCommand()
 {
 	while(1) {
-		journal.jprintf_time("Run: %s\n", get_command_name(command));
+		if(command != pEMPTY)
+			journal.event(Journal::Stamp::Time, "CMD", "RUN", "%s", get_command_name(command));
 
 		switch(command)
 		{

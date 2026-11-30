@@ -305,10 +305,12 @@ MqttResult clientMQTT::sendTopic(boolean NM, boolean link_close, const char *pay
      }
  } // if (!connect(NM))
 // Попытка соединения - и определение что делаем дальше
+         const bool wasDown = state != pMQTT_OK;
          if (connect(NM))                                        // Попытка соединения
           {
            const bool published = w5200_MQTT.publish(topic, payload ? payload : temp);
            if(link_close || !published) w5200_MQTT.disconnect();
+           if(wasDown && published) HP.log_Event("NET", NM ? "NarodMon" : "MQTT", "Соединение восстановлено");
            if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS);
            SemaphoreGive(xWebThreadSemaphore);
            updateState(NM, published ? pMQTT_OK : pMQTT_SOCK);

@@ -119,6 +119,7 @@ void netApplyRtr()
 }
 
 uint8_t netLayoutMode = NL_MODE_OLD;   // действующая раскладка буферов сокетов; в аварийном режиме сети (safeNetwork) всегда прежняя
+static bool netLinkLost = false;       // потеря линка уже показана событием, ждём восстановления
 
 // Настраивает чип и сокеты. При переинициализации итог пишет вызывающий.
 static boolean initNetwork(boolean verbose, bool recovery)
@@ -136,7 +137,11 @@ static boolean initNetwork(boolean verbose, bool recovery)
 	W5100.setLayoutMode(netLayoutMode);            // раскладка запоминается, в чип её пишет init() после каждого сброса
 	if(verbose) journal.jprintf("Network setup:\n");
 	if(!resetWiznet(false)) {
-		if(!recovery) HP.log_Event("NET", nameWiznet, "нет Ethernet-связи, проверьте кабель");
+		if(!recovery) {
+			netLinkLost = true;
+			journal.event(Journal::Stamp::Time, "NET", "LINK",
+			              "%s: нет Ethernet-связи, проверьте кабель", nameWiznet);
+		}
 		return false;
 	}
 	if(verbose && DBG_ON(DBG_PHY)) linkStatusWiznet(true);
@@ -410,7 +415,15 @@ bool netChipSelfTest()
 	}
 #endif
 	const bool link = r.phy & 0x01;
+	if(!link && netLastLink && !netLinkLost) {
+		netLinkLost = true;
+		journal.event(Journal::Stamp::Time, "NET", "LINK", "%s: Ethernet-связь потеряна", nameWiznet);
+	}
 	if(link && !netLastLink) NetChip_Init(&netWatch);      // кабель вернулся: пауза между сбросами не должна задерживать восстановление
+	if(link && netLinkLost) {
+		netLinkLost = false;
+		journal.event(Journal::Stamp::Time, "NET", "LINK", "%s: Ethernet-связь восстановлена", nameWiznet);
+	}
 	netLastLink = link;
 	const NETCHIP_FAULT f = netBaseOk ? NetChip_Check(r, netBase) : NCF_NOINIT;
 	// Расхождение описывает наблюдение. Исход переинициализации пишется отдельно.
