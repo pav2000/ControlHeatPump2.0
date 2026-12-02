@@ -163,6 +163,8 @@ public:
   inline void InterruptHandler(){count++;} // обработчик прерываний
   int8_t  Read();                                         // Чтение датчика (точнее расчет значения) возвращает ошибку или ОК
   inline uint32_t get_Frequency(){return Frequency;}   // Получить ЧАСТОТУ датчика при последнем чтении
+  uint32_t get_calculatedAt() const { return calculatedAt; }
+  bool has_calculation() const { return calculated; }
   inline uint16_t get_Value(){return Value;}           // Получить Значение датчика при последнем чтении, литры в час
   inline boolean get_present(){return GETBIT(cfg.flags,fPresent);} // Наличие датчика в текущей конфигурации
   inline uint16_t get_minValue(){return cfg.minValue * 100;}     // Получить минимальное значение датчика, литры в час
@@ -200,6 +202,9 @@ private:
    static_assert(sizeof(cfg) == 9, "изменилась раскладка частотного датчика - это формат EEPROM");
    TEST_MODE testMode;                                   // Значение режима тестирования
    volatile uint16_t count;                              // число импульсов за базовый период (то что меняется в прерывании)
+   uint32_t calculationGeneration = 0; // reset отменяет расчёт прежнего маршрута
+   uint32_t calculatedAt = 0; // время последнего полного измерения, не вызова Read
+   bool calculated = false; // reset запрещает прежний Value для нового допуска
    uint32_t sTime;                                       // время начала базового периода в тиках
    int8_t err;                                           // ошибка датчика (работа) при ошибке останов ТН
    uint8_t  pin;                                         // Ножка куда прицеплен датчик
@@ -221,8 +226,10 @@ public:
   void initRelay(int sensor);                            // Инициализация реле
   __attribute__((always_inline)) inline int8_t  set_ON(bool planned = false) {return set_Relay(fR_StatusMain, planned);}    // Включить реле (planned - плановое переключение, в журнал только при флаге RELP)
   __attribute__((always_inline)) inline int8_t  set_OFF(bool planned = false){return set_Relay(-fR_StatusMain, planned);}   // Выключить реле
-  __attribute__((always_inline)) inline int8_t  set_AllOFF(){return set_Relay(fR_StatusAllOff);}   // Выключить всеми источниками, и ручным тоже: аварийный и общий останов
-  int8_t  set_Relay(int8_t r, bool planned = false);                           // Установить реле в состояние (0/-1 - выкл основной алгоритм, fR_Status* - включить, -fR_Status* - выключить)
+  // urgent снимает все источники без ожидания переключения и журнала: аварийный путь не блокирует останов привода.
+  __attribute__((always_inline)) inline int8_t  set_AllOFF(bool urgent = false){return set_Relay(fR_StatusAllOff, false, nullptr, urgent);}
+  // Для ON RHEAT обязателен снимок поколения до расчёта; прямой ON без него отклоняется.
+  int8_t  set_Relay(int8_t r, bool planned = false, const uint32_t *heatingGeneration = nullptr, bool urgent = false);
   inline boolean get_Relay(){return Relay;}                    // Прочитать состояние реле
   int8_t  get_pinD(){return pin;}                        // Получить ногу куда прицеплено реле
   // Флаги реле: бит fPresent - наличие, биты fR_Status* - состояние по алгоритмам.

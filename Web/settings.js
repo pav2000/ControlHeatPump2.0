@@ -411,6 +411,8 @@ window.addEventListener('beforeunload', function(e) {
 	if(stHasDirty()) { e.preventDefault(); e.returnValue = ''; }
 });
 
+// Принимает продолжение и необязательный список полей; проверяет значения и применяет настройки.
+// Использует отправку страницы либо общий stSendK, сохраняя одну панель результатов и EEPROM.
 function stApply(then, only) {
 	// страница со своим содержимым (календарь расписания): onApply сохраняет его и сам вызывает then
 	if(!only && stOpt.onApply && stOpt.extraDirty && stOpt.extraDirty()) { stOpt.onApply(then); return; }
@@ -420,7 +422,7 @@ function stApply(then, only) {
 	});
 	if(bad.length) { stToast('Проверьте значения, выделенные красным: ' + bad.map(stLabel).join(', '), true); return; }
 	if(!els.length) { if(then) then(); return; }
-	stSendK(els, function(r) {
+	(stOpt.send || stSendK)(els, function(r) {
 		if(r.ok) stUnsaved(true);
 		stRefresh();
 		if(window.stAfterApply) stAfterApply();

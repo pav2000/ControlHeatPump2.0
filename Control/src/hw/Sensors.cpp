@@ -451,21 +451,23 @@ int8_t sensorFrequency::Read()
 	if(testMode != NORMAL) {
 		Value = cfg.testValue;
 #if defined(RPUMPI) && defined(FLOWEVA)
-		if(number == FLOWEVA && !HP.dRelay[RPUMPI].get_Relay()) Value = 0;
+		if(cfg.number == FLOWEVA && !HP.dRelay[RPUMPI].get_Relay()) Value = 0;
 #endif
 #if defined(RPUMPO) && defined(FLOWCON)
 		if(cfg.number == FLOWCON && !HP.dRelay[RPUMPO].get_Relay()) Value = 0;
 #endif
 		Frequency = Value * cfg.kfValue / 360;
+		calculatedAt = GetTickCount(); calculated = true;
 		return 0;
 	}   // В режиме теста
 #ifdef DEMO
 	Frequency=random(2500,9000);
 	count=0;
+	calculatedAt = GetTickCount(); calculated = true;
 	Value = flow_lph(Frequency, cfg.kfValue);// ЛИТРЫ В ЧАС (ИЛИ ТЫСЯЧНЫЕ КУБА) частота в тысячных, и коэффициент правим
 #else
 	if(GetTickCount() - sTime >= (uint32_t)BASE_TIME_READ * 1000) {  // если только пришло время измерения
-		uint32_t tickCount, cnt;
+		uint32_t tickCount, cnt, elapsed, generation;
 		// Пара "прочитать и обнулить" обязана быть атомарной: импульс, пришедший
 		// между двумя операторами, терялся бы. taskENTER_CRITICAL здесь не годится -
 		// он маскирует прерывания только до configMAX_SYSCALL_INTERRUPT_PRIORITY,
@@ -475,14 +477,30 @@ int8_t sensorFrequency::Read()
 			uint32_t primask = __get_PRIMASK();
 			__disable_irq();
 			tickCount = GetTickCount();
+            elapsed = tickCount - sTime;
+            // reset мог выполниться между внешней проверкой срока и IRQ.
+            if(elapsed < BASE_TIME_READ * 1000UL) { __set_PRIMASK(primask); return 0; }
+            generation = calculationGeneration;
+            sTime = tickCount;
 			cnt = count;
 			count = 0;
 			__set_PRIMASK(primask);
 		}
 		__asm__ volatile ("" ::: "memory");
-		Frequency = flow_freq_mhz(cnt, tickCount - sTime); // ТЫСЯЧНЫЕ ГЦ время в миллисекундах частота в тысячных герца *2 (прерывание по обоим фронтам)!!!!!!!!
-		sTime = tickCount;
-		Value = flow_lph(Frequency, cfg.kfValue); // ЛИТРЫ В ЧАС (ИЛИ ТЫСЯЧНЫЕ КУБА) частота в тысячных, и коэффициент правим
+        const uint32_t frequency = flow_freq_mhz(cnt, elapsed);
+        const uint16_t value = flow_lph(frequency, cfg.kfValue);
+        {
+            const uint32_t primask = __get_PRIMASK();
+            __disable_irq();
+            // Пока считали, другая задача могла сменить путь/reset. Нельзя
+            // опубликовать прежний расход как новое подтверждение циркуляции.
+            if(generation != calculationGeneration) { __set_PRIMASK(primask); return 0; }
+            Frequency = frequency;
+            Value = value;
+            calculatedAt = tickCount;
+            calculated = true;
+            __set_PRIMASK(primask);
+        }
 		return 1;
 	}
 #endif
@@ -497,6 +515,8 @@ void sensorFrequency::reset(void)
 		uint32_t primask = __get_PRIMASK();
 		__disable_irq();
 		sTime = GetTickCount();
+		calculated = false;
+        ++calculationGeneration;
 		count = 0;
 		__set_PRIMASK(primask);
 	}
@@ -552,25 +572,25 @@ void devRelay::initRelay(int sensor)
 }
 
 
-// Выход реле с точки зрения межблокировок (Safety.h)
+// Принимает индекс реле и возвращает категорию выхода для межблокировок Safety.h.
+// Состояние реле не читает и не изменяет.
 static SAFETY_OUT relay_safety_out(uint8_t n)
 {
 	if(n == RCOMP) return SAFE_COMP;
 	if(n == PUMP_IN) return SAFE_PUMP_IN;
 	if(n == PUMP_OUT) return SAFE_PUMP_OUT;
-#ifdef RHEAT
 	if(n == RHEAT) return SAFE_HEATER;
-#endif
 #ifdef R4WAY
 	if(n == R4WAY) return SAFE_4WAY;
 #endif
 	return SAFE_OTHER;
 }
 
-// Установить реле в состояние r, базовая функция все остальные функции используют ее
-// Если состояния совпадают то ничего не делаем, 0/-1 - выкл основной алгоритм, fR_Status* - включить, -fR_Status* - выключить)
-int8_t devRelay::set_Relay(int8_t r, bool planned)
+// Принимает источник/команду r, признак планового вызова, поколение автоматики и срочность OFF.
+// Возвращает код применения; проверяет адресные защиты до битов/вывода, включая повторный ON.
+int8_t devRelay::set_Relay(int8_t r, bool planned, const uint32_t *heatingGeneration, bool urgent)
 {
+	urgent = urgent && r == fR_StatusAllOff; // Быстрый путь разрешён только полному снятию команды.
 	if(!(flags & (1 << fPresent))) return ErrorNumber(ErrorCatalog::Code::kCONFIG);  // Реле не установлено  и пытаемся его включить
 	const char *src = r == fR_StatusAllOff ? "all" : (r == fR_StatusManual || r == -fR_StatusManual) ? "manual" : "auto";
 #ifdef RBOILER
@@ -578,19 +598,47 @@ int8_t devRelay::set_Relay(int8_t r, bool planned)
 #else
 	constexpr bool boiler = false;
 #endif
+	const bool heating = number == RHEAT;
 	// Запрет, флаги и вывод ТЭНа меняются без переключения задач.
-	const uint32_t irq = boiler ? irqSave() : 0;
+    const bool circulationOutput = number == PUMP_OUT || number == PUMP_IN
+#ifdef R3WAY
+        || number == R3WAY
+#endif
+        ;
+	const bool interlocked = boiler || heating || circulationOutput;
+	const uint32_t irq = interlocked ? irqSave() : 0;
 	if(boiler && r > 0 && HP.boilerHeatBlocked()) {
 		irqRestore(irq);
 		return ErrorNumber(ErrorCatalog::Code::kTEMP_MAX);
 	}
-	flags = Relay_ApplyStatus(flags, r);
+	// Проверка до битов и раннего выхода: повторный ON не оставляет скрытую команду.
+	if(heating && r > 0 && ((r == fR_StatusMain && !heatingGeneration) ||
+            !HP.heatingRelayAllowed(heatingGeneration ? *heatingGeneration : HP.heatingGeneration(), r == fR_StatusManual))) {
+		// Устаревшая/ручная команда не гасит законный нагрев. Но если текущий
+		// контекст уже запрещён, снять работающий выход сразу, не ждать ServiceHP.
+		if(Relay && !HP.heatingRelayAllowed(HP.heatingGeneration(), true)) HP.revokeHeating();
+		irqRestore(irq);
+		return ErrorNumber(ErrorCatalog::Code::kSAFETY_INTERLOCK);
+	}
+    // Ручной AllOFF снимает ручной источник, но не обязательную циркуляцию.
+    // Решение проверяется вместе с битами и физическим выводом.
+    uint8_t nextFlags = Relay_ApplyStatus(flags, r);
+    const bool requested = (nextFlags & fR_StatusMask) != 0;
+#ifdef R3WAY
+    if(number == R3WAY && requested != Relay && !HP.circulationRouteAllowed()) {
+        irqRestore(irq);
+        return ErrorNumber(ErrorCatalog::Code::kSAFETY_INTERLOCK);
+    }
+#endif
+    if(number == PUMP_OUT && !requested && HP.circulationMustHold()) nextFlags |= 1 << fR_StatusMain;
+    if(number == PUMP_IN && !requested && HP.compressorInputMustHold()) nextFlags |= 1 << fR_StatusMain;
+    flags = nextFlags;
 	r = (flags & fR_StatusMask) != 0;
 	if(Relay == r) {
-		if(boiler) irqRestore(irq);
+		if(interlocked) irqRestore(irq);
 		return OK;
 	}
-	if(!boiler) HP.safety_check(relay_safety_out(number), r, name, src); // Для ТЭНа бойлера SAFE_OTHER.
+	if(!interlocked) HP.safety_check(relay_safety_out(number), r, name, src); // RHEAT имеет действующий адресный допуск.
     Relay = r;                  // Все удачно, сохранить
 	if(testMode == NORMAL || testMode == HARD_TEST || (testMode == TEST && number != RCOMP)) {
 #ifndef RELAY_INVERT            // Нет инвертирования реле -  Влючение реле (Relay=true) соответсвует НИЗКИЙ уровень на выходе МК
@@ -601,13 +649,15 @@ int8_t devRelay::set_Relay(int8_t r, bool planned)
 #endif
 		digitalWriteDirect(pin, r);
 	}
-	if(boiler) irqRestore(irq);
+    if(heating || circulationOutput) HP.circulationRelayChanged(number, Relay);
+	if(interlocked) irqRestore(irq);
+	if(urgent) return OK; // Никаких замков журнала и RELAY_WAIT_SWITCH до аварийного останова привода.
 #ifdef RELAY_WAIT_SWITCH
 	uint8_t tasks_suspended = TaskSuspendAll();
 	delay(RELAY_WAIT_SWITCH);
 	if(tasks_suspended) xTaskResumeAll();
 #endif
-	if(!planned || DBG_ON(DBG_MODW)) journal.jprintf_time("Relay %s: %s\n", name, Relay ? "ON" : "OFF");
+	if(!heating && (!planned || DBG_ON(DBG_MODW))) journal.jprintf_time("Relay %s: %s\n", name, Relay ? "ON" : "OFF");
 	return OK;
 }
 

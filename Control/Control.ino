@@ -1290,7 +1290,8 @@ static void checkSuctionSuperheat(uint8_t mode, uint32_t start, bool valid, int1
 }
 #endif
 
-// Задача чтения датчиков
+// Опрашивает датчики и публикует завершённый цикл строгих температур для котла.
+// Аргумент задачи не используется; обновляет HP, защиты используют результаты штатного опроса.
 void vReadSensor(void *)
 {
 	static unsigned long readFC = 0;
@@ -1302,12 +1303,17 @@ void vReadSensor(void *)
 	static uint32_t ttime;
 	static uint32_t oldTime = GetTickCount();
 	static uint8_t  prtemp = 0;
+	// Отдельный буфер писателя: читатели видят только опубликованный цикл.
+	static CircuitMeasurements<TNUMBER> circuitNext;
 	
 	for(;;) {
 		Watchdog_Beat(WDT_ReadSensor);   // отметка живости для наблюдателя
 		int8_t i;
 
 		ttime = GetTickCount();
+        circuitNext.measurementContext = __atomic_load_n(&ClimateMeasurementRevision().version, __ATOMIC_SEQ_CST);
+        circuitNext.measurementConsistent = ClimateMeasurementsCurrent(circuitNext.measurementContext);
+		for(unsigned n = 0; n < TNUMBER; ++n) circuitNext.temperature[n].valid = false;
 		bool suctionPressureFresh = false;
 		bool dischargePressureFresh = false;
 #if defined(EEV_DEF) && defined(TCOMPIN)
@@ -1349,11 +1355,15 @@ void vReadSensor(void *)
 			uint8_t flags = 0;
 			for(i = 0; i < TNUMBER; i++) {                                   // Прочитать данные с температурных датчиков
 				if((prtemp & (1<<HP.sTemp[i].get_bus())) == 0) {
+					bool accepted = false;
+					const int8_t result = HP.sTemp[i].Read(&accepted);
 #if defined(EEV_DEF) && defined(TCOMPIN)
-					const int8_t result = HP.sTemp[i].Read(SUPERHEAT_WARN_ENABLED && i == TCOMPIN ? &suctionTempFresh : nullptr);
-#else
-					const int8_t result = HP.sTemp[i].Read();
+					if(SUPERHEAT_WARN_ENABLED && i == TCOMPIN) suctionTempFresh = accepted;
 #endif
+					const bool ever = circuitNext.temperature[i].ever;
+					circuitNext.temperature[i] = HP.sTemp[i].circuitTemperature(accepted, result == OK);
+					circuitNext.temperature[i].ever |= ever;
+					circuitNext.temperature[i].observed = GetTickCount();
 					if(result == OK) flags |= HP.sTemp[i].get_setup_flags();
 				}
 				_delay(1);     												// пауза
@@ -1378,6 +1388,34 @@ void vReadSensor(void *)
 			}
 			if(temp2 != STARTTEMP) HP.sTemp[TIN].set_Temp(temp2);
 		}
+
+		// Сканирование/ошибка Prepare не подтверждают провод. Независимый IP
+		// разрешён по своему сроку; сохранённый TIN не становится новым отсчётом.
+		for(unsigned n = 0; n < TNUMBER; ++n) {
+			if(OW_scan_flags || !circuitNext.temperature[n].valid) {
+				const bool ever = circuitNext.temperature[n].ever;
+				CircuitTemperature t = HP.sTemp[n].circuitTemperature(false, false);
+				t.ever |= ever;
+				circuitNext.temperature[n] = t;
+				circuitNext.temperature[n].observed = GetTickCount();
+			}
+		}
+		bool average[TNUMBER], minimum[TNUMBER];
+		bool derived = false;
+		for(unsigned n = 0; n < TNUMBER; ++n) {
+			// TIN не может подтверждать сам себя значением предыдущего цикла.
+			average[n] = n != TIN && HP.sTemp[n].get_setup_flag(fTEMP_as_TIN_average);
+			minimum[n] = n != TIN && HP.sTemp[n].get_setup_flag(fTEMP_as_TIN_min);
+			derived |= average[n] || minimum[n];
+		}
+		if(derived) {
+			const bool ever = circuitNext.temperature[TIN].ever;
+			circuitNext.temperature[TIN] = CircuitIndoor(circuitNext.temperature, average, minimum);
+			circuitNext.temperature[TIN].ever |= ever;
+			circuitNext.temperature[TIN].observed = GetTickCount();
+		}
+        circuitNext.measurementConsistent &= ClimateMeasurementsCurrent(circuitNext.measurementContext);
+		HP.publishCircuitMeasurements(circuitNext);
 
 #ifdef USE_ELECTROMETER_SDM   // Опрос состояния счетчика
 #if (SDM_READ_PERIOD > 0)
@@ -1426,15 +1464,8 @@ void vReadSensor(void *)
 		}
 #endif
 
-#ifdef FLOW_CONTROL                // если надо проверяем потоки (защита от отказа насосов) MIN_FLOW
-	if(HP.is_compressor_on())      // Только если компрессор включен 
-		for(uint8_t i = 0; i < FNUMBER; i++){   // Проверка потока по каждому датчику
-			if(HP.sFrequency[i].get_checkFlow() && HP.sFrequency[i].get_Value() < HP.sFrequency[i].get_minValue()) {     // Поток меньше минимального ошибка останавливаем ТН
-				journal.jprintf("%s low flow: %.3f\n",(char*) HP.sFrequency[i].get_name(), (float) HP.sFrequency[i].get_Value() / 1000);
-				HP.raise_Error(ErrorCatalog::Code::kFLOW_LOW, HP.sFrequency[i].get_name());
-			}
-		}
-#endif
+        if(HP.is_compressor_on()) HP.checkCompressorFlows(false);
+        HP.serviceHeatingSafety(); // Новое качество температур/расхода снимает котёл до следующего сервиса.
 #ifdef SEVA  //Если определен лепестковый датчик протока - это переливная схема ТН - надо контролировать проток при работе
  	if(HP.dRelay[RPUMPI].get_Relay())                                                                                             // Только если включен насос геоконтура  (PUMP_IN)
 		if (HP.sInput[SEVA].get_Input()==SEVA_OFF) HP.raise_Error(ErrorCatalog::Code::kFLOW_LOW, "SEVA");                                        // Нет протока: ошибка останавливает ТН. НЕ return - это тело задачи, возврат из неё аварийный выход FreeRTOS
@@ -1528,6 +1559,7 @@ void vReadSensor_delay1ms(int32_t ms)
 		if(HP.sInput[SPOWER].is_alarm()) { // Электричество кончилось
 			if(!HP.NO_Power) {
 				HP.NO_Power = 1;
+				HP.revokeHeating(true); // До EEPROM и статистики при потере питания.
 				HP.save_motoHour();
 				Stats.SaveStats(0);
 				Stats.SaveHistory(0);
@@ -1827,8 +1859,8 @@ void vUpdateCommand(void *)
 	vTaskDelete( NULL);
 }
 
-// ServiceHP ///////////////////////////////////////////////
-// Графики в ОЗУ, счетчики моточасов, сохранение статистики, работа насосов в простое, дисплей Nextion
+// Обслуживает циркуляцию, котёл, статистику, сторожевой таймер и дисплей.
+// Аргумент задачи не используется. Применяет защиты перед выводом диагностики.
 void vServiceHP(void *)
 {
 #ifdef NEXTION
@@ -1836,12 +1868,14 @@ void vServiceHP(void *)
 #endif
 	static uint8_t  task_updstat_countm = rtcSAM3X8.get_minutes();
 	static TickType_t timer_sec = xTaskGetTickCount(), timer_idle = 0, timer_total = 0;
-	static uint16_t pump_in_pause_timer = 0;
 	for(;;) {
 		Watchdog_Beat(WDT_ServiceHP);   // отметка живости для наблюдателя
 		STORE_DEBUG_INFO(70);
 		register uint32_t t = xTaskGetTickCount();
 		if(t - timer_sec >= 1000) { // 1 sec
+            HP.serviceCirculation(); // Дедлайны и удержание насоса — до журналов/статистики.
+            HP.serviceHeatingSafety(); // Действующий RHEAT проверяется и между итерациями ПИД.
+            HP.serviceHeatingJournal(); // Факты выхода и MODW выводятся после защит, вне IRQ.
 			Watchdog_Supervise(t);
 			ServiceWarningsPoll();
 			if(GPBR->SYS_GPBR[GPBR_BOOT] && t > BOOT_HEALTHY_S * 1000UL) GPBR->SYS_GPBR[GPBR_BOOT] = 0;   // проработали без перезагрузки - счёт аварийных подряд с нуля
@@ -1896,14 +1930,6 @@ void vServiceHP(void *)
 					if(task_updstat_countm == 59) HP.save_motoHour();		// сохранить раз в час
 				}
 				STORE_DEBUG_INFO(75);
-			}
-			if(HP.startPump) {  // Насосы в паузе ТН (0 - автомат стоит, 1 - запуск, 2 - насосы выключены, 3 - включены), решение - в ClimateControl
-				uint8_t sp = HP.startPump;
-				uint8_t act = ClimatePumpPauseStep(&sp, &pump_in_pause_timer, HP.get_workPump(), HP.get_pausePump());
-				if(act != RELAY_KEEP) {
-					relayAct(HP.dRelay[PUMP_OUT], act);              // насос отопления (плановое, пауза ТН)
-					HP.startPump = sp;
-				}
 			}
 			STORE_DEBUG_INFO(76);
 			Stats.CheckCreateNewFile();

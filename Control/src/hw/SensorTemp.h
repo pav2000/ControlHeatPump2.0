@@ -22,6 +22,7 @@
 #define DigitalTemp_h
 // Заголовок самодостаточен.
 #include "../core/Device.h"      // общие флаги датчиков и часы
+#include "../core/HeatingCircuit.h"
 #include "BusOneWire.h"  // deviceOneWire - шина, с которой читает датчик
 #define STARTTEMP 32767  // Значение инициализации датчика температуры, по нему определяется первая итерация (сотые градуса)
 
@@ -93,6 +94,7 @@ class sensorTemp : public Sensor
     void     initTemp(int sensor);                      // Инициализация на входе номер датчика
     int8_t   PrepareTemp();                             // запуск преобразования
     int8_t   Read(bool *freshLocal = nullptr);           // Статус чтения и, по запросу, свежесть проводного отсчёта.
+    CircuitTemperature circuitTemperature(bool accepted, bool readOK); // качество без изменения get_Temp/аварий ТН
     int16_t  get_minTemp(){return minTemp;}             // Минимальная температура датчика - нижняя граница диапазона, при выходе из него ошибка
     int16_t  get_maxTemp(){return maxTemp;}             // Максимальная температура датчика - верхняя граница диапазона, при выходе из него ошибка
     int16_t  set_maxTemp(int16_t t){return maxTemp=t;}  // Установить максимальную температуру датчика - верхняя граница диапазона, при выходе из него ошибка (изменение нужно для сальмонеллы)

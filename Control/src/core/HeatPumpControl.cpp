@@ -103,7 +103,12 @@ void HeatPump::sendCommand(TYPE_COMMAND c)
 	const bool stopping = (flags & CQ_START) && (running == pSTOP || (c != pREPEAT && get_State() == pSTOPING_HP));
 	if(!stopping)
 		r = CommandQueue_Push(&cmdq, running, c, flags);
+	const bool heatingStop = !stopping && r != CQ_FULL &&
+	                         (c == pSTOP || c == pRESET || c == pWAIT || c == pREPEAT);
+	// Защёлка ставится вместе с очередью: после приёма STOP старый ON уже невозможен.
+	if(heatingStop) { ++heatGeneration; ++heatStopGeneration; heatStopped = true; }
 	irqRestore(pm);
+	if(heatingStop) revokeHeating(); // Вывод снимается до журнала, семафора и пробуждения CommandHP.
 	if(stopping) journal.event(Journal::Stamp::Time, "CMD", "REJECTED", "Пуск отклонён, ТН останавливается");
 	if(r == CQ_DUPLICATE) return;
 	if(!idle) {

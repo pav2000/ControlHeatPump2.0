@@ -21,6 +21,7 @@
  * Правила этого файла: без static-переменных, без strtok, без malloc; все
  * буферы приходят от вызывающего. Числа разбираются и округляются через my_atof и rd.
  */
+#include "../core/ClimateContext.h"
 #include <string.h>
 #include <stdlib.h>     // atoi - номер перечисления в api_text
 #include "../core/DriveError.h"
@@ -384,9 +385,19 @@ static int parse_value(const ApiGroup *g, const ApiParam *p, const char *val, in
 	return AE_OK;
 }
 
-// Запись одного значения. ifv - ожидаемое прежнее значение или NULL.
+// Записывает один параметр API; ifv задаёт ожидаемое прежнее значение либо NULL.
+// Возвращает код API; ревизия охватывает запись и её побочные действия, включая ранний выход.
 static int set_one(const ApiCtx *c, const ApiGroup *g, const ApiParam *p, uint8_t dev, const char *val, const char *ifv)
 {
+    // Сетевые/отладочные настройки не меняют пригодность климатического снимка.
+    const bool climate = !strcmp(g->sect, "heat") || !strcmp(g->sect, "cool") ||
+                         !strcmp(g->sect, "boiler") || !strcmp(g->sect, "profile") ||
+                         !strcmp(g->sect, "ohp") || !strcmp(g->sect, "flow") ||
+                         !strcmp(g->sect, "press") || !strcmp(g->sect, "temp") ||
+                         !strcmp(g->sect, "input") || !strcmp(g->sect, "ipsens") || !strcmp(g->sect, "fc") ||
+                         !strcmp(g->sect, "sched") || !strcmp(g->sect, "time");
+    const bool measurements = !strcmp(g->sect, "temp") || !strcmp(g->sect, "ipsens");
+    ClimateContextWrite contextWrite(climate, measurements);
 	if((p->flags & PF_RO) || (c->role != ROLE_ADMIN && !(p->flags & PF_UW))) return AE_FORBIDDEN;
 	if((p->flags & PF_OFF) && c->running) return AE_BUSY;
 	if(is_devgroup(g) && !g->ops->devok(dev)) return AE_NA;

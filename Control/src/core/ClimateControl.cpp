@@ -15,22 +15,18 @@
  * GNU General Public License for more details.
  */
 
-/*
- * Решение об управлении компрессором. Перенесено из HeatPump::UpdateHeat и
- * HeatPump::UpdateCool без изменения логики: порядок ветвей, типы величин и
- * коды точек выхода сохранены дословно. Эквивалентность проверяется тестом
- * tests/test_climate.cpp, который держит копию исходного алгоритма и
- * сравнивает с ней решения на случайных входах.
- *
- * Обоснование и единицы измерения - в ClimateControl.h.
- */
+// Расчёт запросов отопления, охлаждения и ГВС с общей компрессорной частью.
+// Различия запросов и защит сохранены; равносильность проверяется независимыми эталонами.
 #include "ClimateControl.h"
+#include "HeatingCircuit.h"
 #include <stdlib.h>   // abs
 
 // updatePID объявлена в HeatPump.h, но тащить сюда весь god-object незачем:
 // нужна ровно одна функция, и она свободная.
 int32_t updatePID(int32_t errorPid, PID_STRUCT &pid, PID_WORK_STRUCT &pidw);
 
+// Принимает результат для заполнения, входных измерений нет.
+// Обнуляет все команды и признаки решения, не меняет состояние ПИД.
 static void clear(ClimateOut &out)
 {
 	out.comp = pCOMP_NONE;
@@ -46,9 +42,8 @@ static void clear(ClimateOut &out)
 	out.clear_urgent = false;
 }
 
-// Снижение частоты на шаг с проверкой нижней границы. Один и тот же кусок
-// повторялся в исходнике пять раз подряд на отопление и пять на охлаждение,
-// отличаясь только кодами точек выхода и причиной для журнала.
+// Принимает входы частоты, коды исходов и причину снижения.
+// Записывает в out немедленный шаг со сбросом ПИД либо останов при достижении минимума.
 static void reduce_freq(const ClimateIn &in, ClimateOut &out,
                         TYPE_RET_HP ret_cant, TYPE_RET_HP ret_done, CLIMATE_REDUCE why)
 {
@@ -92,6 +87,7 @@ static inline bool short_by(const ClimateRules &r, int16_t a, int16_t b, int16_t
 	return r.cooling ? a > b + delta : a < b - delta;
 }
 
+// Постоянные правила отопления; назначение кодов и признаков описано в ClimateRules.
 const ClimateRules ClimateRulesHeat = {
 	false,            // отопление
 	true,             // положение 4-ходового проверяется
@@ -109,6 +105,7 @@ const ClimateRules ClimateRulesHeat = {
 	pHp18, pHp19, pHp20, pHp21
 };
 
+// Постоянные правила охлаждения с сохранением его собственных исключений.
 const ClimateRules ClimateRulesCool = {
 	true,             // охлаждение
 	false,            // 4-ходовой НЕ проверяется: в исходнике проверка была
@@ -129,13 +126,98 @@ const ClimateRules ClimateRulesCool = {
 	pCp18, pCp19, pCp20, pCp21
 };
 
+// Правила общей компрессорной части ГВС; поля запроса дома не используются и обнулены.
+// Собственные пределы/период уже находятся в ClimateIn; нижний clamp и PidStop как прежде у ГВС.
+static const ClimateRules ClimateRulesBoiler = {
+    false, // Направление: нагрев.
+    false, // Проверка R4WAY дома не используется.
+    false, // Минимальное время дома не используется.
+    false, // Гистерезис генератора дома не используется.
+    false, // Разрешение пуска дома во время ГВС не используется.
+    false, // Порядок проверок дома не используется.
+    true, // Нижний clamp выполняется отдельным if.
+    true, // Запрет роста требует PidStop < 100.
+    pNone, pNone, pNone, pNone, pNone, // Гистерезис дома не используется.
+    pNone, pNone, pNone, // Запрос/останов ГВС рассчитаны до общей части.
+    pBp5, pBp10, pBp11, pBp12, // Нет компрессора, разгон, период, расчёт.
+    { pBp29, pBp23, pBp24, pBp27, pBp25, pBp26 }, // Останов по каждой причине снижения.
+    { pBp28, pBp6, pBp7, pBp16, pBp8, pBp9 }, // Снижение по тем же причинам.
+    pBp18, pBp19, pBp20, pBp21 // Запрет роста: мощность, ток, нагнетание, давление.
+};
+
+// Принимает входы режима, коды/особенности, признак близости подачи к пределу и ответ без компрессора.
+// Записывает снижение, ожидание или шаг ПИД в out; изменяет pid/pidw только при расчёте ПИД.
+static void compressorDecide(const ClimateIn &in, const ClimateRules &r, bool feed_near_limit,
+                             MODE_COMP no_comp, PID_STRUCT &pid, PID_WORK_STRUCT &pidw, ClimateOut &out)
+{
+	int16_t newFC; // Усечение результата ПИД до int16_t сохраняет прежнюю арифметику.
+	// Ограничение мощности от генератора - жёсткое, поэтому первое
+	if(in.backup_power && in.power220 > in.max_backup_power) {
+		reduce_freq(in, out, r.p_cant[0], r.p_done[0], REDUCE_BACKUP_POWER); return;
+	}
+	if(in.comp_on && feed_near_limit) {
+		reduce_freq(in, out, r.p_cant[1], r.p_done[1], REDUCE_FEED); return;
+	}
+	if(in.comp_on && in.fc_power > in.max_power) {
+		reduce_freq(in, out, r.p_cant[2], r.p_done[2], REDUCE_POWER); return;
+	}
+	if(in.comp_on && in.fc_current > in.max_current) {
+		reduce_freq(in, out, r.p_cant[3], r.p_done[3], REDUCE_CURRENT); return;
+	}
+	if(in.comp_on && (in.tcomp + in.fc_dt_comp_temp) > in.tcomp_max) {
+		reduce_freq(in, out, r.p_cant[4], r.p_done[4], REDUCE_TCOMP); return;
+	}
+	if(in.comp_on && in.pcon_present && in.pcon > in.pcon_max - in.dt_con_press) {
+		reduce_freq(in, out, r.p_cant[5], r.p_done[5], REDUCE_PCON); return;
+	}
+	if(!in.comp_on) { out.set_ret = true; out.ret = r.p_no_comp; out.comp = no_comp; return; }
+	if(in.now - in.fc_start_time < in.start_pid_delay / 100) {
+		out.set_ret = true; out.ret = r.p_spinup; out.comp = pCOMP_NONE; return;   // разгон, частоту не трогаем
+	}
+	if(in.ticks - in.update_pid_time < in.pid_period_ms) {
+		out.set_ret = true; out.ret = r.p_wait_pid; out.comp = pCOMP_NONE; return; // время ПИД ещё не пришло
+	}
+
+	out.set_ret = true; out.ret = r.p_run;    // дошли сюда - ПИД на подачу, компрессор работает
+	out.touch_pid_time = true;
+
+	// Знак ошибки задаёт направление: в отоплении подачу поднимают, в охлаждении опускают
+	newFC = updatePID(r.cooling ? in.feed - in.pid_target : in.pid_target - in.feed, pid, pidw);
+	if(newFC > in.fc_pid_freq_step) newFC = in.fc_target + in.fc_pid_freq_step;
+	else newFC += in.fc_target;
+
+	if(newFC > in.fc_max) newFC = in.fc_max;
+	else if(!r.clamp_min_always && newFC < in.fc_min) newFC = in.fc_min;
+	if(r.clamp_min_always && newFC < in.fc_min) newFC = in.fc_min;
+	if(in.backup_power && newFC > in.fc_max_gen) newFC = in.fc_max_gen;
+
+	// Подход к границам защит при УВЕЛИЧЕНИИ частоты: рост запрещаем
+	if(in.fc_target < newFC && (!r.guard_needs_pidstop || in.fc_pid_stop < 100) && in.comp_on) {
+		if(in.fc_power > in.max_power * in.fc_pid_stop / 100) {
+			out.set_ret = true; out.ret = r.p_guard_power; out.reset_pid = true; out.comp = pCOMP_NONE; return;
+		}
+		if(in.fc_current > in.max_current * in.fc_pid_stop / 100) {
+			out.set_ret = true; out.ret = r.p_guard_current; out.reset_pid = true; out.comp = pCOMP_NONE; return;
+		}
+		if(in.tcomp + in.fc_dt_comp_temp > in.tcomp_max * in.fc_pid_stop / 100) {
+			out.set_ret = true; out.ret = r.p_guard_tcomp; out.reset_pid = true; out.comp = pCOMP_NONE; return;
+		}
+		if(in.pcon_present && in.pcon > (in.pcon_max - in.dt_con_press) * in.fc_pid_stop / 100) {
+			out.set_ret = true; out.ret = r.p_guard_pcon; out.reset_pid = true; out.comp = pCOMP_NONE; return;
+		}
+	}
+	if(in.fc_target != newFC) {
+		out.set_target = true; out.target = newFC; out.target_immediate = false;
+	}
+	out.comp = pCOMP_NONE;
+}
+
+// Принимает снимок, правила дома и состояние ПИД; рассчитывает запрос отопления/охлаждения.
+// Записывает решение в out, передавая работающую компрессорную часть общему расчёту.
 void ClimateDecide(const ClimateIn &in, const ClimateRules &r,
                    PID_STRUCT &pid, PID_WORK_STRUCT &pidw, ClimateOut &out)
 {
 	int16_t target, t1;
-	// int16_t, а не шире: в исходнике результат updatePID (int32_t)
-	// присваивался в int16_t, то есть усекался. Ширина здесь - часть поведения.
-	int16_t newFC;
 
 	clear(out);
 
@@ -143,7 +225,7 @@ void ClimateDecide(const ClimateIn &in, const ClimateRules &r,
 
 	// Превышение разности температур конденсатора при работающем компрессоре
 	// (есть задержка при переключении с ГВС)
-	if(in.comp_on && in.now - in.off_boiler > in.delay_boiler_off && abs(in.feed - in.ret_t) > in.dt) {
+	if(in.comp_on && CircuitDelayPassed(in.now, in.off_boiler, in.delay_boiler_off) && CircuitDeltaExceeded(in.feed, in.ret_t, in.dt)) {
 		out.error = ErrorCatalog::Code::kTEMP_DELTA_CON;
 		out.comp = pCOMP_NONE;
 		return;
@@ -168,7 +250,7 @@ void ClimateDecide(const ClimateIn &in, const ClimateRules &r,
 	bool below_hyst = short_by(r, t1, target, hyst)
 		&& (!in.comp_on || (r.hyst_on_while_boiler && in.on_boiler));
 	// Предел подачи.
-	bool feed_limit = in.now - in.off_boiler > in.delay_boiler_off && beyond(r, in.feed, in.tempInLim);
+	bool feed_limit = CircuitDelayPassed(in.now, in.off_boiler, in.delay_boiler_off) && beyond(r, in.feed, in.tempInLim);
 
 	switch(in.rule)
 	{
@@ -191,67 +273,11 @@ void ClimateDecide(const ClimateIn &in, const ClimateRules &r,
 			out.set_ret = true; out.ret = r.p_off_feed; out.error = ErrorCatalog::Code::kPID_FEED_LIMIT; out.comp = pCOMP_OFF;
 			return;
 		}
-		// Ограничение мощности от генератора - жёсткое, поэтому первое
-		if(in.backup_power && in.power220 > in.max_backup_power) {
-			reduce_freq(in, out, r.p_cant[0], r.p_done[0], REDUCE_BACKUP_POWER); return;
-		}
-		if(in.comp_on && beyond(r, in.feed, r.cooling ? (int16_t)(in.tempInLim + in.fc_dt_temp)
-		                                              : (int16_t)(in.tempInLim - in.fc_dt_temp))) {
-			reduce_freq(in, out, r.p_cant[1], r.p_done[1], REDUCE_FEED); return;
-		}
-		if(in.comp_on && in.fc_power > in.max_power) {
-			reduce_freq(in, out, r.p_cant[2], r.p_done[2], REDUCE_POWER); return;
-		}
-		if(in.comp_on && in.fc_current > in.max_current) {
-			reduce_freq(in, out, r.p_cant[3], r.p_done[3], REDUCE_CURRENT); return;
-		}
-		if(in.comp_on && (in.tcomp + in.fc_dt_comp_temp) > in.tcomp_max) {
-			reduce_freq(in, out, r.p_cant[4], r.p_done[4], REDUCE_TCOMP); return;
-		}
-		if(in.comp_on && in.pcon_present && in.pcon > in.pcon_max - in.dt_con_press) {
-			reduce_freq(in, out, r.p_cant[5], r.p_done[5], REDUCE_PCON); return;
-		}
-		if(!in.comp_on) { out.set_ret = true; out.ret = r.p_no_comp; out.comp = pCOMP_NONE; return; }
-		if(in.now - in.fc_start_time < in.start_pid_delay / 100) {
-			out.set_ret = true; out.ret = r.p_spinup; out.comp = pCOMP_NONE; return;   // разгон, частоту не трогаем
-		}
-		if(in.ticks - in.update_pid_time < in.pid_period_ms) {
-			out.set_ret = true; out.ret = r.p_wait_pid; out.comp = pCOMP_NONE; return; // время ПИД ещё не пришло
-		}
-
-		out.set_ret = true; out.ret = r.p_run;    // дошли сюда - ПИД на подачу, компрессор работает
-		out.touch_pid_time = true;
-
-		// Знак ошибки задаёт направление: в отоплении подачу поднимают, в охлаждении опускают
-		newFC = updatePID(r.cooling ? in.feed - in.pid_target : in.pid_target - in.feed, pid, pidw);
-		if(newFC > in.fc_pid_freq_step) newFC = in.fc_target + in.fc_pid_freq_step;
-		else newFC += in.fc_target;
-
-		if(newFC > in.fc_max) newFC = in.fc_max;
-		else if(!r.clamp_min_always && newFC < in.fc_min) newFC = in.fc_min;
-		if(r.clamp_min_always && newFC < in.fc_min) newFC = in.fc_min;
-		if(in.backup_power && newFC > in.fc_max_gen) newFC = in.fc_max_gen;
-
-		// Подход к границам защит при УВЕЛИЧЕНИИ частоты: рост запрещаем
-		if(in.fc_target < newFC && (!r.guard_needs_pidstop || in.fc_pid_stop < 100) && in.comp_on) {
-			if(in.fc_power > in.max_power * in.fc_pid_stop / 100) {
-				out.set_ret = true; out.ret = r.p_guard_power; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-			}
-			if(in.fc_current > in.max_current * in.fc_pid_stop / 100) {
-				out.set_ret = true; out.ret = r.p_guard_current; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-			}
-			if(in.tcomp + in.fc_dt_comp_temp > in.tcomp_max * in.fc_pid_stop / 100) {
-				out.set_ret = true; out.ret = r.p_guard_tcomp; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-			}
-			if(in.pcon_present && in.pcon > (in.pcon_max - in.dt_con_press) * in.fc_pid_stop / 100) {
-				out.set_ret = true; out.ret = r.p_guard_pcon; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-			}
-		}
-		if(in.fc_target != newFC) {
-			out.set_target = true; out.target = newFC; out.target_immediate = false;
-		}
-		out.comp = pCOMP_NONE;
-		return;
+        compressorDecide(in, r,
+            beyond(r, in.feed, r.cooling ? (int16_t)(in.tempInLim + in.fc_dt_temp)
+                                        : (int16_t)(in.tempInLim - in.fc_dt_temp)),
+            pCOMP_NONE, pid, pidw, out);
+        return;
 
 	case pHYBRID:
 	default:
@@ -260,36 +286,26 @@ void ClimateDecide(const ClimateIn &in, const ClimateRules &r,
 	}
 }
 
+// Принимает снимок и состояние ПИД отопления.
+// Заполняет out через общий расчёт с неизменными правилами режима.
 void ClimateDecideHeat(const ClimateIn &in, PID_STRUCT &pid, PID_WORK_STRUCT &pidw, ClimateOut &out)
 {
 	ClimateDecide(in, ClimateRulesHeat, pid, pidw, out);
 }
 
+// Принимает снимок и состояние ПИД охлаждения.
+// Заполняет out через общий расчёт с неизменными правилами режима.
 void ClimateDecideCool(const ClimateIn &in, PID_STRUCT &pid, PID_WORK_STRUCT &pidw, ClimateOut &out)
 {
 	ClimateDecide(in, ClimateRulesCool, pid, pidw, out);
 }
 
-// ---------------------------------------------------------------------------
-//  НАГРЕВ БОЙЛЕРА (расчётная часть)
-//
-//  Что осталось в HeatPump::UpdateBoiler и сюда НЕ попало: управление реле
-//  ТЭНа бойлера, сброс лишнего тепла в систему отопления и проверка
-//  расписания. Это действия, а не расчёт.
-//
-//  Отличия от отопления, сохранённые как есть:
-//   * пределы частоты, шаг снижения, пределы мощности и тока - отдельные,
-//     бойлерные; период ПИД тоже свой (в охлаждении, в отличие от бойлера,
-//     он ошибочно берётся от отопления);
-//   * цель ПИД берётся прямо из Prof.Boiler.tempPID, без погодозависимости;
-//   * ограничение частоты снизу идёт отдельным if, как в охлаждении;
-//   * когда компрессор не работает, возвращается pCOMP_OFF, а не pCOMP_NONE;
-//   * выключение по достижении цели снимает признак срочного нагрева.
-// ---------------------------------------------------------------------------
+// ГВС сохраняет собственные гистерезис, догрев, срочность и условия прекращения запроса.
+// ТЭН, расписания и сброс тепла исполняет UpdateBoiler; здесь только расчёт.
+// Принимает входы ГВС и состояние ПИД; проверяет запрос бака и предел по температуре подачи.
+// Записывает out, включая снятие срочности; общая часть изменяет ПИД при его итерации.
 void ClimateDecideBoiler(const ClimateIn &in, PID_STRUCT &pid, PID_WORK_STRUCT &pidw, ClimateOut &out)
 {
-	int16_t newFC;
-
 	clear(out);
 
 	if(!in.use_pid) {          // гистерезис: старт-стоп
@@ -315,8 +331,8 @@ void ClimateDecideBoiler(const ClimateIn &in, PID_STRUCT &pid, PID_WORK_STRUCT &
 		out.set_ret = true; out.ret = pBh5; out.comp = pCOMP_OFF; return;
 	}
 
-	// Инвертор, ПИД
-	if(in.feed_limit_temp > in.tempInLim) {
+	// Инвертор, ПИД: предел проверяется по температуре подачи.
+	if(in.feed > in.tempInLim) {
 		out.set_ret = true; out.ret = pBp1; out.error = ErrorCatalog::Code::kPID_FEED_LIMIT; out.comp = pCOMP_OFF; return;
 	}
 	if(!in.turbo && in.add_heating && in.heater_allowed) {
@@ -336,60 +352,8 @@ void ClimateDecideBoiler(const ClimateIn &in, PID_STRUCT &pid, PID_WORK_STRUCT &
 		out.comp = pCOMP_OFF; return;    // компрессор работает, но ГВС греть не надо
 	}
 
-	if(in.backup_power && in.power220 > in.max_backup_power) {
-		reduce_freq(in, out, pBp29, pBp28, REDUCE_BACKUP_POWER); return;
-	}
-	if(in.comp_on && in.feed_limit_temp > in.tempInLim - in.fc_dt_temp) {
-		reduce_freq(in, out, pBp23, pBp6, REDUCE_FEED); return;
-	}
-	if(in.comp_on && in.fc_power > in.max_power) {
-		reduce_freq(in, out, pBp24, pBp7, REDUCE_POWER); return;
-	}
-	if(in.comp_on && in.fc_current > in.max_current) {
-		reduce_freq(in, out, pBp27, pBp16, REDUCE_CURRENT); return;
-	}
-	if(in.comp_on && (in.tcomp + in.fc_dt_comp_temp) > in.tcomp_max) {
-		reduce_freq(in, out, pBp25, pBp8, REDUCE_TCOMP); return;
-	}
-	if(in.comp_on && in.pcon_present && in.pcon > in.pcon_max - in.dt_con_press) {
-		reduce_freq(in, out, pBp26, pBp9, REDUCE_PCON); return;
-	}
-	if(!in.comp_on) { out.set_ret = true; out.ret = pBp5; out.comp = pCOMP_OFF; return; }
-	if(in.now - in.fc_start_time < in.start_pid_delay / 100) {
-		out.set_ret = true; out.ret = pBp10; out.comp = pCOMP_NONE; return;
-	}
-	if(in.ticks - in.update_pid_time < in.pid_period_ms) {
-		out.set_ret = true; out.ret = pBp11; out.comp = pCOMP_NONE; return;
-	}
-
-	out.touch_pid_time = true;
-	out.set_ret = true; out.ret = pBp12;
-
-	newFC = updatePID(in.pid_target - in.feed, pid, pidw);
-	if(newFC > in.fc_pid_freq_step) newFC = in.fc_target + in.fc_pid_freq_step;
-	else newFC += in.fc_target;
-	if(newFC > in.fc_max) newFC = in.fc_max;
-	if(newFC < in.fc_min) newFC = in.fc_min;     // отдельный if, как в охлаждении
-	if(in.backup_power && newFC > in.fc_max_gen) newFC = in.fc_max_gen;
-
-	if(in.fc_target < newFC && in.fc_pid_stop < 100 && in.comp_on) {
-		if(in.fc_power > in.max_power * in.fc_pid_stop / 100) {
-			out.set_ret = true; out.ret = pBp18; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-		}
-		if(in.fc_current > in.max_current * in.fc_pid_stop / 100) {
-			out.set_ret = true; out.ret = pBp19; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-		}
-		if((in.tcomp + in.fc_dt_comp_temp) > in.tcomp_max * in.fc_pid_stop / 100) {
-			out.set_ret = true; out.ret = pBp20; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-		}
-		if(in.pcon_present && in.pcon > (in.pcon_max - in.dt_con_press) * in.fc_pid_stop / 100) {
-			out.set_ret = true; out.ret = pBp21; out.reset_pid = true; out.comp = pCOMP_NONE; return;
-		}
-	}
-	if(in.fc_target != newFC) {
-		out.set_target = true; out.target = newFC; out.target_immediate = false;
-	}
-	out.comp = pCOMP_NONE;
+    compressorDecide(in, ClimateRulesBoiler, in.feed > in.tempInLim - in.fc_dt_temp,
+                     pCOMP_OFF, pid, pidw, out);
 }
 
 // Нагрев бойлера только ТЭНом: гистерезис вокруг цели, см. описание в ClimateControl.h
@@ -490,52 +454,27 @@ bool Defrost_DelayPassed(uint32_t now, uint32_t start, uint16_t delay_s)
 	return (uint32_t)(now - start) >= (uint32_t) delay_s * 1000UL;
 }
 
+// Описывает прежние потребности компрессорного режима по потребителю и признакам алгоритма.
+// Возвращает требования конфигурации; не вводит датчики, защиты или нагреватели в старый допуск.
+ClimateRequirements ClimateRequirementsFor(ClimateConsumer consumer, bool tin_used, bool weather)
+{
+    ClimateRequirements r = { NEED_FEED | NEED_RET, true, true };
+    if(consumer == ClimateConsumer::Dhw) r.temperature |= NEED_TBOILER;
+    else {
+        if(tin_used) r.temperature |= NEED_TIN;
+        if(weather) r.temperature |= NEED_TOUT;
+    }
+    return r;
+}
+
+// Принимает разрешения дома/ГВС и признаки выбранного алгоритма дома.
+// Возвращает объединённые прежние роли датчиков для запуска, включая подачу/обратку при pOFF.
 uint8_t SensorsNeeded(bool house_on, bool tin_used, bool weather, bool boiler_on)
 {
-	uint8_t m = NEED_FEED | NEED_RET;          // подача и обратка нужны всегда: защита по разности и мощность
-	if(house_on && tin_used) m |= NEED_TIN;
-	if(house_on && weather)  m |= NEED_TOUT;
-	if(boiler_on)            m |= NEED_TBOILER;
-	return m;
-}
-
-// Автомат из vServiceHP (Control.ino). Два отличия от прежнего кода:
-// - при pause = 0 насосы включаются и стоят включёнными; прежде их выключало на секунду
-//   каждые work секунд: "постоянно" проверялось только в состоянии 1;
-// - пауза ТН начинается с паузы насосов: таймер взводится на pause. Прежде он оставался от
-//   прошлого цикла, и первое включение ждало случайный остаток от 0 до pause секунд.
-//   Насосы к этому моменту уже выключены остановом компрессора (после delayOffPump).
-uint8_t ClimateAddHeatStep(bool on, int16_t t, int16_t target, int16_t hyst, bool want, bool flow)
-{
-	if(on) return (t > target || !want || !flow) ? RELAY_OFF : RELAY_KEEP;
-	return (t < target - hyst && want && flow) ? RELAY_ON : RELAY_KEEP;
-}
-
-uint8_t ClimatePumpPauseStep(uint8_t *start_pump, uint16_t *timer, uint16_t work, uint16_t pause)
-{
-	if(!*start_pump || !work) return RELAY_KEEP;    // автомат стоит или функция выключена
-	if(pause == 0) {                                 // постоянно работают
-		if(*start_pump == 3) return RELAY_KEEP;
-		*start_pump = 3;
-		return RELAY_ON_PLAN;
-	}
-	if(*start_pump == 1) {                           // запуск - с паузы
-		*timer = pause;
-		*start_pump = 2;
-		return RELAY_OFF_PLAN;
-	}
-	if(*timer <= 1) {
-		if(*start_pump <= 2) {                       // включить
-			*timer = work;
-			*start_pump = 3;
-			return RELAY_ON_PLAN;
-		}
-		*timer = pause;                              // выключить
-		*start_pump = 2;
-		return RELAY_OFF_PLAN;
-	}
-	(*timer)--;
-	return RELAY_KEEP;
+    uint8_t m = ClimateRequirementsFor(ClimateConsumer::Heating,
+                                      house_on && tin_used, house_on && weather).temperature;
+    if(boiler_on) m |= ClimateRequirementsFor(ClimateConsumer::Dhw, false, false).temperature;
+    return m;
 }
 
 // Перенос из vUpdate (Control.ino). Прежний код в трёх ветках уходил goto delayTask мимо проверки

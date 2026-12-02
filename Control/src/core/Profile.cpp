@@ -1,3 +1,4 @@
+#include "ClimateContext.h"
 /*
  * Copyright (c) 2016-2026 by Pavel Panfilov <firstlast2007@gmail.com>  telegram @pav20000
  * "Народный контроллер 2.0" для тепловых насосов.
@@ -557,8 +558,11 @@ int16_t  Profile::save(int8_t num)
 
 
 // загрузить профайл num из еепром память
+// Загружает профиль num, сохраняя прежние проверки и обработку ошибок.
+// Возвращает исходный результат загрузки; снимки помечаются незавершёнными до выхода.
 int32_t Profile::load(int8_t num)
 {
+  ClimateContextWrite contextWrite;
   // Сохранённый Option.numProf может указывать на слот, которого больше нет:
   // число профилей сокращено с 10 до 5, а настройки писались прошивкой, где
   // их было десять. Это не ошибка чтения, а ожидаемое следствие сокращения,
@@ -934,7 +938,10 @@ static int api_set_boiler(uint8_t hook, uint8_t, const char *val)
 	return AE_FAIL;
 }
 
-static const ApiOps apiOpsHeat   = { api_base_heat,   api_get_heat,   0,              api_after_prof, api_mask_prof };
+// Принимает hook изменённого отопительного параметра; пересчитывает запрос и допуски котла.
+// Пауза не отменяется сменой температурного порога, блокировка подачи сохраняет собственную память.
+static void api_after_heat(uint8_t hook) { HP.heatingSettingsChanged(); api_after_prof(hook); }
+static const ApiOps apiOpsHeat   = { api_base_heat,   api_get_heat,   0,              api_after_heat, api_mask_prof };
 static const ApiOps apiOpsCool   = { api_base_cool,   api_get_cool,   0,              api_after_prof, api_mask_prof };
 static const ApiOps apiOpsBoiler = { api_base_boiler, api_get_boiler, api_set_boiler, api_after_prof, api_mask_prof };
 

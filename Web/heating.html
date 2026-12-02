@@ -105,15 +105,77 @@ function cardNight(P) {
 		{key: 'heat.adeh', t: 'Конечный час', h: '0…23', u: 'ч', min: 0, max: 23, step: 1}
 	].map(stField).join('') + '<div id="nbar" style="margin-top:12px"></div></div>';
 }
+// Без аргументов строит только утверждённую плитку котла с общими полями настроек.
+// Возвращает HTML; значения и независимые режим/паузы загружаются обычным stLoadK.
 function cardElectric() {
-	return '<div class="card c4"><h3>Контур отопления · электрокотёл</h3>' + [
-		{key: 'ohp.heat_list', k: 'sel', t: 'Дополнительный ТЭН', h: 'Reserve — если в доме ниже заданной; Bivalent — если на улице ниже',
-			n: [7, 'Reserve — ТЭН включается, если температура в доме ниже заданной; bivalent — ТЭН включится, если уличная температура ниже заданной.']},
-		{key: 'ohp.temp_rheat', t: 'Температура управления ТЭНом', h: '−30…30 °C', u: '°C', min: -30, max: 30, step: 0.1},
-		{key: 'ohp.pump_work', t: 'Работа насосов отопления в паузе ТН', h: '0…65535 с, 0 — не работают', u: 'с', min: 0, step: 1, n: [8, 'Установка 0 — насос вообще не работает.']},
-		{key: 'ohp.pump_pause', t: 'Период останова насосов отопления в паузе ТН', h: '0…65535 с, 0 — непрерывно', u: 'с', min: 0, step: 1, n: [9, 'Установка 0 — насос работает непрерывно.']}
-	].map(stField).join('') + '</div>';
+	return '<div class="card c4" id="electric"><h3>Контур отопления · электрокотёл</h3>' +
+		'<div class="sub-h">Насосы отопления в паузе ТН</div>' + [
+		{key: 'ohp.pump_work', t: 'Время работы насосов', h: '0…65535 с, 0 — не работают', u: 'с', min: 0, max: 65535, step: 1},
+		{key: 'ohp.pump_pause', t: 'Время останова насосов', h: '0…65535 с, 0 — непрерывно', u: 'с', min: 0, max: 65535, step: 1},
+		{key: 'ohp.heat_enabled', k: 'sw', t: 'Использовать электрокотёл', h: 'Общее разрешение нагрева при работе ТН и в его паузах'}
+	].map(stField).join('') + '<div class="sub-h">При отоплении ТН</div>' + [
+		{key: 'ohp.heat_mode', k: 'sel', t: 'Алгоритм', h: 'none — без помощи ТН; резерв — по дому; бивалент — по улице'},
+		{key: 'ohp.temp_rheat', t: '<span id="electric-temp-label">Температура для алгоритма</span>', h: '−30…+30 °C; одно сохранённое значение для обоих алгоритмов', u: '°C', min: -30, max: 30, step: 0.1}
+	].map(stField).join('') + '<div class="sub-h">В паузах отопления ТН</div>' +
+		stField({key: 'ohp.heat_pause', k: 'sw', t: 'Включать вместе с насосом отопления', h: 'Независимо от none / резерва / бивалента; после подготовки и с учётом защит'}) +
+		'<p class="wnote">Подготовка и выбег входят в окно насоса: при штатных 15 / 60 / 60 с времени для нагрева нет. ' +
+		'Гистерезис и предел подачи берутся из профиля отопления. <a href="heating-help.html#electric">Как работает котёл</a></p></div>';
 }
+
+// Без аргументов обновляет доступность полей котла по загруженным/редактируемым значениям.
+// Значения не меняет; насосы доступны при любом общем разрешении, none отключает только температуру.
+function depsElectric() {
+	var enabled = $('k-ohp-heat_enabled'), mode = $('k-ohp-heat_mode');
+	if(!enabled || !mode) return;
+	var loaded = enabled.dataset.o !== undefined, off = !loaded || !enabled.checked;
+	enabled.disabled = !loaded;
+	// Принимает имя поля и запрет; меняет disabled и серое оформление строки без записи значения.
+	// Возвращаемого значения нет, запросов на контроллер не посылает.
+	var set = function(key, disabled) {
+		var el = $('k-ohp-' + key), row = $('f-k-ohp-' + key);
+		if(el) el.disabled = disabled || el.dataset.o === undefined;
+		if(row && el) row.classList.toggle('dis', el.disabled);
+	};
+	set('heat_mode', off); set('heat_pause', off);
+	set('temp_rheat', off || mode.selectedIndex <= 0);
+	var labels = ['none', 'резерв', 'бивалент'];
+	for(var i = 0; i < mode.options.length; i++) if(labels[i]) mode.options[i].text = labels[i];
+	$('electric-temp-label').textContent = mode.selectedIndex == 1 ? 'Температура в доме для резерва' :
+		mode.selectedIndex == 2 ? 'Температура улицы для бивалента' : 'Температура для алгоритма';
+}
+
+// Принимает проверенные изменённые поля и callback результата общей панели.
+// При составной правке котла отправляет OFF → поля → ON; при отказе не переходит к следующей стадии.
+function heatSendK(els, done) {
+	var enabled = $('k-ohp-heat_enabled'), key = 'ohp.heat_enabled';
+	var boiler = els.some(function(el) { return /^ohp\.(heat_enabled|heat_mode|heat_pause|temp_rheat|pump_work|pump_pause)$/.test(el.dataset.k); });
+	if(!boiler || els.length < 2 || !enabled || enabled.dataset.o === undefined) { stSendK(els, done); return; }
+	var wanted = enabled.checked, rest = els.filter(function(el) { return el !== enabled; });
+	// Принимает результат стадии; сохраняет ошибки, перечитывает общий флаг при неподтверждённой записи.
+	// Завершает общую панель без повторной команды ON и без скрытого сохранения EEPROM.
+	var finish = function(result) {
+		if(result.errs.length) stLoadK(null, enabled.closest('.field'));
+		done(result);
+	};
+	enabled.checked = false;
+	stSendK([enabled], function(off) {
+		if(off.errs.length || off.ok != 1) {
+			if(!off.errs.length) off.errs.push('Не подтверждено отключение электрокотла');
+			finish(off); return;
+		}
+		stSendK(rest, function(result) {
+			if(!result.errs.length && result.ok != rest.length) result.errs.push('Не подтверждены все настройки');
+			result.ok += off.ok;
+			if(result.errs.length || !wanted) { finish(result); return; }
+			enabled.checked = true;
+			stSendK([enabled], function(on) {
+				if(!on.errs.length && on.ok != 1) on.errs.push('Не подтверждено включение электрокотла');
+				finish({ok: result.ok + on.ok, errs: on.errs});
+			});
+		});
+	});
+}
+
 function cardProtect(P) {
 	var heat = P == 'Heat';
 	return '<div class="card ' + (heat ? 'c4' : 'c6') + '"><h3>Защиты при работе ТН</h3>' + [
@@ -253,7 +315,10 @@ function weather() {
 	}
 }
 
+// Без аргументов пересчитывает зависимости и пояснения существующих карточек страницы.
+// Обновляет только отображение, в том числе доступность независимых настроек котла.
 function refreshAll() {
+	depsElectric();
 	['Heat', 'Cool'].forEach(function(P) { deps(P); pidSummary(P); });
 	var nb = $('nbar');
 	if(nb && $('k-heat-adt')) stNightBar(nb, 'k-heat-');
@@ -292,10 +357,13 @@ function showMode(m, a) {
 	weather();
 }
 
+// При открытии строит карточки, загружает метаданные/настройки и подключает общий опрос.
+// Панель сохраняется общей; составная запись котла использует согласованный порядок команд.
 window.onload = function() {
 	$('m-heat').innerHTML = '<div class="grid">' + cardTarget('Heat') + cardWeather() + cardCurve() + cardNight('Heat') + cardElectric() + cardProtect('Heat') + '</div>';
 	$('m-cool').innerHTML = '<div class="grid">' + cardTarget('Cool') + cardProtect('Cool') + '</div>';
-	stPanel();
+	stPanel({send: heatSendK});
+	depsElectric();
 	api.init(function(v) {
 		if(!v) return;
 		if(v.caps.cool) $('modeseg').hidden = false; else document.body.classList.add('onlyheat');		// сборка «только отопление» прячет всё про охлаждение

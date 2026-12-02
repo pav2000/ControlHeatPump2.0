@@ -22,6 +22,8 @@
 #ifndef HeatPump_h
 #define HeatPump_h
 #include "SettingsLock.h"
+#include "HeatingControl.h"
+#include "HeatingDiagnostics.h"
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
 #include <stddef.h>                         // offsetof - для проверок раскладки сохраняемых структур
 #include "../hw/Hardware.h"
@@ -29,6 +31,9 @@
 #include "Profile.h"
 #include "Rtos.h"       // хендлы задач, семафоры, счётчики состояния контроллера
 #include "CommandQueue.h" // очередь команд управления ТН
+#include "HeatingCircuit.h"
+#include "ClimateContext.h"
+#include "Circulation.h"
 #include "ClimateControl.h" // решение об управлении, мощности и COP
 #include "MotoHour.h"    // счётчики наработки: структуры записи и операции над ними
 #include "SettingsLegacy.h" // чтение старых форматов сохранения, файл целиком к удалению
@@ -75,12 +80,12 @@ extern boolean  Charts_when_comp_on; // графики в памяти толь�
 #define fHP_BoilerTogetherHeat	0			// Идет нагрев бойлера вместе с отоплением
 
 //  Работа с отдельными флагами, type_optionHP.flags:
-#define fAddHeat				0               // флаг Использование дополнительного тена при нагреве
+#define fAddHeat				0               // Общее разрешение котла для температурной и паузной ветвей.
 #define fBeep					1               // флаг Использование звука
 #define fNextion				2               // флаг Использование nextion дисплея
 #define fHistory				3               // флаг записи истории на карту памяти
 #define fSaveON					4               // флаг записи в EEPROM включения ТН
-#define fTypeRHEAT				5               // флаг как используется дополнительный ТЭН для нагрева 0-резерв 1-бивалент
+#define fTypeRHEAT				5               // Неактивная при none память типа: 0 резерв, 1 бивалент.
 #define fReserved6				6				// РЕЗЕРВ: раньше "на шине 1 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
 #define fReserved7				7				// РЕЗЕРВ: раньше "на шине 2 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
 #define fReserved8				8				// РЕЗЕРВ: раньше "на шине 3 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
@@ -93,6 +98,8 @@ extern boolean  Charts_when_comp_on; // графики в памяти толь�
 #define fSDMLogErrors			15              // РЕЗЕРВ: старый флаг журнала SDM, при загрузке очищается
 //  type_optionHP.flags2:
 #define f2BackupPowerAuto		0               // Автоматически определять работу от генератора (через датчик SGENERATOR)
+#define f2HeatNone             2               // Независимое отключение температурной помощи котла.
+#define f2HeatPause            3               // Разрешение котла в штатных паузах отопления.
 #define f2HistoryDetail		1               // Детализация истории ВКЛ/ВЫКЛ компрессора: запись раз в HISTORY_DETAIL_PERIOD с вокруг пуска и останова
 
 
@@ -202,6 +209,10 @@ struct type_SecurityHP
 
 // ---- Опции. Первая запись в потоке, и по её первому байту выбирается ----
 // читатель старого или нового формата, см. раздел 4.3 tools/settings-format.md
+static_assert(HEATING_ENABLED == (1U << fAddHeat) && HEATING_BIVALENT == (1U << fTypeRHEAT) &&
+              HEATING_NONE == (1U << f2HeatNone) && HEATING_PAUSE == (1U << f2HeatPause),
+              "кодирование котла не совпадает с битами опций");
+static_assert(VER_SAVE >= SETTINGS_VER_HEAT_CONTROL, "формат записи не сохраняет новые признаки котла");
 static_assert(sizeof(type_optionHP) == 58, "изменилась раскладка опций - это формат EEPROM");
 static_assert(offsetof(type_optionHP, ver) == 0,
               "версия обязана быть первым полем: на ней держится выбор читателя");
@@ -280,6 +291,35 @@ class HeatPump
     void observeBoilerTemperature(int16_t temperature, int16_t limit, bool fresh);
     // Возвращает true, пока действует температурная блокировка ГВС.
     bool boilerHeatBlocked() const;
+    // Допуск RHEAT: STOP фиксируется до ожиданий, поколение отвергает старые ON.
+    void revokeHeating(bool stop = false);
+    bool heatingRelayAllowed(uint32_t generation, bool manual = false);
+    HeatingResult evaluateHeating(); // Чистая оценка опубликованных данных под IRQ.
+    void serviceHeatingControl(); // Применение запроса котла и отложенной аварии вне IRQ.
+    HeatingReason heatingGeneralReason(); // Общий запрет для допуска и причины события.
+    void heatingRelayChanged(bool on); // Факт команды, вызывается под IRQ без IO.
+    void serviceHeatingJournal(); // Отложенный вывод событий и MODW вне IRQ.
+    void heatingSettingsChanged(); // Побочные действия обоих API.
+    void resumeHeating(uint32_t stopGeneration);
+    void serviceHeatingSafety();
+    bool checkCompressorFlows(bool starting); // Общий контроль расхода с пусковой перепроверкой.
+    void serviceCirculation();
+    void applyCirculation();
+    bool deferBoilerForCirculation(bool requested);
+    void requestCompressorCirculation(bool on);
+    bool circulationMustHold();
+    bool compressorInputMustHold();
+    uint32_t compressorInputRemaining();
+    bool circulationRouteAllowed();
+    void circulationRelayChanged(uint8_t relay, bool on);
+    void circulationCompressorStopped();
+    bool waitCirculationTail(bool routeOnly);
+    uint32_t compressorPreparationRemaining(uint32_t delay);
+    bool heatingCirculationReady();
+
+    // Завершённый температурный опрос: копирование без частично обновлённых данных.
+    void publishCircuitMeasurements(CircuitMeasurements<TNUMBER> &next);
+    uint32_t heatingGeneration() const { return heatGeneration; }
     // Принимает свежесть отсчётов PEVA и PCON из цикла датчиков и регистрирует аварию давления.
     void checkPressureProtection(bool lowFresh, bool highFresh);
     void process_error(void);
@@ -442,7 +482,12 @@ class HeatPump
 
   // Параметры ТН
    uint16_t get_delayRepeadStart(){return Option.delayRepeadStart;} // Получить время между повторными попытками старта
-   void set_mode(MODE_HP b) {Prof.SaveON.mode=HouseModeAllowed(b, HouseOnlyHeat);}           // Установить режим работы отопления
+   void set_mode(MODE_HP b) {
+       b = HouseModeAllowed(b, HouseOnlyHeat);
+       if(Prof.SaveON.mode == b) return;
+       Prof.SaveON.mode=b;
+       revokeHeating(); // До возврата снять выход и решения прежнего режима.
+   }
    void set_nextMode();                                     // Переключение на следующий режим работы отопления (последовательный перебор режимов)
    void set_profile();										// Установить рабочий профиль по текущему Prof
    int32_t switch_profile(int8_t num);                      // Сменить рабочий профиль: общий путь для расписания и веба (загрузка слота + set_profile)
@@ -473,7 +518,12 @@ class HeatPump
    boolean  set_WebStoreOnSPIFlash(boolean f) {if(f)SETBIT1(Option.flags,fWebStoreOnSPIFlash);else SETBIT0(Option.flags,fWebStoreOnSPIFlash);return GETBIT(Option.flags,fWebStoreOnSPIFlash);}// установить флаг хранения веб морды на флеш диске
    uint16_t get_maxBackupPower() {return Option.maxBackupPower;};      // Максимальная мощность при питании от генератора (Вт)
    uint8_t  get_BackupPower() {return GETBIT(Option.flags,fBackupPower);}// получить флаг использования генератора (ограничение мощности)
-   boolean  set_BackupPower(boolean f) {if(f)SETBIT1(Option.flags,fBackupPower);else SETBIT0(Option.flags,fBackupPower);return GETBIT(Option.flags,fBackupPower);}// установить флаг использования генератора (ограничение мощности)
+   boolean  set_BackupPower(boolean f) {
+       if((get_BackupPower() != 0) == f) return f;
+       if(f)SETBIT1(Option.flags,fBackupPower);else SETBIT0(Option.flags,fBackupPower);
+       revokeHeating(); // Оба фронта меняют поколение; снятие генератора само не включает котёл.
+       return GETBIT(Option.flags,fBackupPower);
+   }
    boolean  is_BoilerHeaterAllowed() {return !GETBIT(Option.flags,fBackupPower);}// разрешен ли ТЭН бойлера: на генераторе он всегда запрещён (бойлер греет ТН)
 #ifdef RBOILER
    boolean  is_boilerHeaterOnly() {return GETBIT(Prof.Boiler.flags,fBoilerHeaterOnly) && !GETBIT(Option.flags,fBackupPower) && dRelay[RBOILER].get_present();}// режим «бойлер греет только ТЭН» действует сейчас: флаг профиля, не на генераторе, реле ТЭНа есть
@@ -481,7 +531,10 @@ class HeatPump
    boolean  is_boilerHeaterOnly() {return false;}
 #endif
 #ifdef SGENERATOR
-   void     check_fBackupPower(void) { Option.flags = (Option.flags & ~(1<<fBackupPower)) | ((sInput[SGENERATOR].get_Input() == sInput[SGENERATOR].get_alarmInput())<<fBackupPower); };
+   void     check_fBackupPower(void) {
+       const bool backup = sInput[SGENERATOR].get_Input() == sInput[SGENERATOR].get_alarmInput();
+       if(backup != (get_BackupPower() != 0)) set_BackupPower(backup);
+   }
 #endif
 
    uint8_t  get_nStart() {return Option.nStart;};                      // получить максимальное число попыток пуска ТН
@@ -518,7 +571,7 @@ class HeatPump
    uint32_t get_startDT(){return Uptime_ToWall(1, Uptime_s(), rtcSAM3X8.unixtime());}   // Настенные дата и время последней перезагрузки
    inline uint32_t get_startCompressor(){return startCompressor;} // Время работы при пуске компрессора, 0 - не было; нужно для старта ЭРВ
    inline uint32_t get_stopCompressor(){return stopCompressor;} // Время работы при останове компрессора, 0 - не было
-   void set_stopCompressor() { stopCompressor = Uptime_s(); }
+   void set_stopCompressor() { stopCompressor = Uptime_s(); circulationCompressorStopped(); }
    uint32_t get_startTime(){return Prof.SaveON.startTime;} // Настенные дата и время пуска ТН (не компрессора!), хранятся в EEPROM
    inline uint32_t get_command_completed(){ return command_completed; } // Время работы при выполнении команды
    inline type_motoHour *get_motoHour(){ return &motoHour; }// Получить счетчики
@@ -535,7 +588,7 @@ class HeatPump
     
     DeferredStart deferredStart;                         // Срок пуска после сброса или аварии.
        
-    uint8_t startPump;                                     // Признак запуска задачи насос 0 - останов задачи, 1 - запуск, 2 - в работе (выкл), 3 - в работе (вкл)
+    bool startPump; // Разрешает плановую прокачку в паузе ТН. Текущую фазу хранит circulation.plan.
     type_SecurityHP Security;                              // хеш паролей
     boolean safeNetwork;                                   // Режим работы safeNetwork (сеть по умолчанию, паролей нет)
     boolean forceMinWeb;                                   // Грузить встроенную морду из кода, минуя SD и SPI-флеш.
@@ -619,9 +672,12 @@ class HeatPump
     void dbg_before_save();               // Флаги отладки: из зеркала в Option перед записью
     void resetSettingHP();                // Функция сброса настроек охлаждения и отопления
     void relayAllOFF();                   // Все реле выключить
-    boolean boilerAddHeat();              // Проверка на необходимость греть бойлер дополнительным теном (true - надо греть)
+    boolean boilerAddHeat(bool &resetHeater, bool &clearUrgent); // Запрос ТЭНа и отложенные действия.
+    void finishSalmonella(const char *reason, bool completed); // Завершение с сохранением причины.
     boolean switchBoiler(boolean b);      // Переключение на нагрев бойлера ТН true-бойлер false-отопление/охлаждение
     boolean checkEVI();                   // Проверка и если надо включение EVI если надо то выключение возвращает состояние реле
+    void buildClimateInput(ClimateIn &in, ClimateConsumer consumer); // Общий вход компрессорных режимов.
+    MODE_COMP applyClimateOutput(const ClimateIn &in, const ClimateOut &out, ClimateConsumer consumer, const char *caller); // Общее исполнение.
     MODE_COMP UpdateHeat();               // Итерация нагрев  вход true - делаем, false - ТОЛЬКО проверяем выход что сделано или надо сделать
     MODE_COMP UpdateCool();               // Итерация охлаждение вход true - делаем, false - ТОЛЬКО проверяем выход что сделано или надо сделать
     MODE_COMP UpdateBoiler();             // Итерация управления бойлером возвращает что делать компрессору
@@ -640,9 +696,23 @@ class HeatPump
     const char *failedRequiredPressureFilter(); // Имя датчика с отказом памяти, если он нужен управлению.
     PressureProtection pressureProtection; // Состояние защит давления и допуска повторного пуска.
     volatile bool boilerTempBlocked = false; // Блокировка ГВС, читается из задач управления и веба.
+    CirculationState circulation; // только RAM, единственный учёт источников и выбега
+    CircuitMeasurements<TNUMBER> circuitMeasurements; // Завершённые строгие температуры; только RAM, не EEPROM.
+    HeatingDiagnostics heatingDiagnostics; // Состояние MODW и ограниченный буфер событий котла, только RAM.
+    HeatingControlState heatingControl; // Отдельные памяти запроса, подачи и перепроверки расхода.
+    uint32_t heatingRevision = 0; // Ревизия настроек последней оценки, отзывает старые автоматические ON.
+    bool heatingFlowFault = false; // Авария из допуска передаётся сервису для регистрации вне IRQ.
+    volatile MODE_HP heatNextMode = pOFF; // Последний выбранный следующий режим, отдельно от фактического.
+    uint32_t heatingScanSequence = 0; // Цикл в момент последнего сканирования проводных датчиков.
+    bool heatingScanSeen = false; // После сканирования провод требует нового цикла.
+    volatile uint32_t heatGeneration = 0;     // Меняется при отзыве допуска и новом разрешённом пуске.
+    volatile uint32_t heatStopGeneration = 0; // Только STOP/аварии: внутренние переходы пуска его не меняют.
+    volatile bool heatStopped = true;        // При загрузке и после STOP нужен новый успешный StartResume.
+    volatile bool heatChangingProfile = false; // Загрузка профиля не даёт ON ни по старым, ни по частичным данным.
     int16_t boilerTripLimit = 0;             // Предел TBOILER при срабатывании, в сотых °C.
     void compressorOFF();                 // попытка выключить компрессор  с учетом всех защит
-    void stopBoilerDischarge(const char *reason); // Закрыть интервал сброса тепла с причиной
+    enum class BoilerDischargeResult { Completed, Interrupted };
+    void finishBoilerDischarge(BoilerDischargeResult result, const char *reason); // Однократно закрыть интервал сброса тепла
     boolean check_compressor_pause();     // проверка на паузу между включениями
     int8_t check_crc16_eeprom(int32_t addr, uint16_t size);// Проверить контрольную сумму в EEPROM для данных на выходе ошибка, длина определяется из заголовка
     boolean setState(TYPE_STATE_HP st);   // установить состояние теплового насоса

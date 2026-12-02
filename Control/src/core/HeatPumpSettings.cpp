@@ -90,9 +90,10 @@ static ErrorCatalog::Code read_settings_block(uint8_t *&buffer, uint16_t capacit
 }
 
 // Загружает старый формат. buffer и capacity задают буфер EEPROM или файл при from_RAM.
-// Возвращает длину блока с префиксом и CRC либо отрицательный код.
+// Возвращает длину блока с префиксом и CRC либо отрицательный код; мигрирует признаки котла по длине/версии.
 int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 {
+    ClimateContextWrite contextWrite; // Загрузка меняет источники и требует нового цикла.
 	uint16_t size, cause = 0;
 	// Файл может заменить маску отладки при применении настроек.
 	const bool trace = DBG_ON(DBG_CFG);
@@ -124,7 +125,13 @@ int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 	}
 #endif
 	const uint8_t *p = buffer;
-	load_struct(&Option, &p, buffer_max, sizeof(Option));
+    uint16_t optionLength = 0;
+    const uint8_t *optionData = settings_legacy_record(p, buffer_max, optionLength);
+    if(optionData) copy_min(&Option, optionData, optionLength, sizeof(Option));
+    HeatingSettingsMigrate(Option.flags, Option.flags2, optionLength ? Option.ver : 0,
+        optionLength >= offsetof(type_optionHP, flags) + sizeof(Option.flags),
+        optionLength >= offsetof(type_optionHP, flags2) + sizeof(Option.flags2));
+    if(trace) journal.jprintf("CFG RHEAT load ver=%u len=%u flags=%u flags2=%u\n", unsigned(Option.ver), unsigned(optionLength), unsigned(Option.flags), unsigned(Option.flags2));
 	load_struct(&DateTime, &p, buffer_max, sizeof(DateTime));
 	load_struct(&Network, &p, buffer_max, sizeof(Network));
 	load_struct(message.get_save_addr(), &p, buffer_max, message.get_save_size());
@@ -362,10 +369,11 @@ int8_t HeatPump::load_parts(void)
 	return ErrorNumber(ErrorCatalog::Code::kSETTINGS_PARTS);
 }
 
-// Загружает новый формат. buffer и capacity задают буфер EEPROM или файл при from_RAM.
-// Возвращает длину блока с префиксом и CRC либо отрицательный код.
+// Загружает новый формат из buffer/capacity (EEPROM или файл при from_RAM).
+// Возвращает длину блока либо ошибку; признаки котла мигрируют по версии заголовка и длине опций.
 int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 {
+    ClimateContextWrite contextWrite; // Версия/опции и источники применяются как одна запись.
 	uint16_t size, cause = 0;
 	// Файл может заменить маску отладки при применении настроек.
 	const bool trace = DBG_ON(DBG_CFG);
@@ -433,6 +441,7 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		return load_fail(ErrorCatalog::Code::kCONFIG, from_RAM);
 	}
 #endif
+	uint16_t optionLength = 0; // Ноль также означает отсутствие записи опций.
 	uint8_t suspended = TaskSuspendAll();         // 1, только если планировщик работает (при старте задач ещё нет)
 	while(p_max - p >= REC_HDR_SIZE) {
 		uint16_t tag = rec_hdr_tag(p);
@@ -443,7 +452,7 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		uint8_t n = len ? data[0] : 0;           // номер элемента массива лежит первым байтом
 		switch(tag) {
 		case NTAG_END:      p = p_max; break;
-		case NTAG_Option:   copy_min(&Option,   data, len, sizeof(Option));   break;
+		case NTAG_Option:   copy_min(&Option, data, len, sizeof(Option)); optionLength = len; break;
 		case NTAG_DateTime: copy_min(&DateTime, data, len, sizeof(DateTime)); break;
 		case NTAG_Network:  copy_min(&Network,  data, len, sizeof(Network));  break;
 		case NTAG_Message:  copy_min(message.get_save_addr(), data, len, message.get_save_size()); break;
@@ -477,7 +486,12 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		default: break;                          // незнакомый тег пропускается, сдвиг уже сделан
 		}
 	}
+    HeatingSettingsMigrate(Option.flags, Option.flags2, ver,
+        optionLength >= offsetof(type_optionHP, flags) + sizeof(Option.flags),
+        optionLength >= offsetof(type_optionHP, flags2) + sizeof(Option.flags2));
+    Option.ver = ver; // Версия проверенного блока имеет приоритет над полем/остатком ОЗУ.
 	if(suspended) xTaskResumeAll();
+    if(trace) journal.jprintf("CFG RHEAT load ver=%u len=%u flags=%u flags2=%u\n", unsigned(Option.ver), unsigned(optionLength), unsigned(Option.flags), unsigned(Option.flags2));
 	// после блока: обработчики, которым нужно железо или журнал
 	for(uint8_t i = 0; i < TNUMBER; i++) if(afterT & (1UL << i)) sTemp[i].after_load();
 	for(uint8_t i = 0; i < ANUMBER; i++) if(afterA & (1UL << i)) sADC[i].after_load();
@@ -609,6 +623,8 @@ void HeatPump::updateCount()
 // ---- НАСТРОЙКИ ТН ----
 // ---------------------------------------------------------------------------
 // Сброс настроек теплового насоса
+// Без аргументов задаёт заводские опции, сохраняя прежнюю раскладку EEPROM.
+// Котёл выключен, температурный режим резерв, независимые none и пауза очищены.
 void HeatPump::resetSettingHP()
 {  
 	Prof.initProfile();                           // Инициализировать профиль по умолчанию
@@ -660,7 +676,7 @@ void HeatPump::resetSettingHP()
 	DateTime.saveTime = 0;                          // дата и время сохранения настроек в eeprom
 	startCompressor = 0;                            // время пуска компрессора
 	stopCompressor = 0;                             // время останова компрессора
-	stopBoilerDischarge("сброс настроек");
+	finishBoilerDischarge(BoilerDischargeResult::Interrupted, "сброс настроек");
 	offBoiler = 0;                                  // время выключения нагрева ГВС ТН (необходимо для переключения на другие режимы на ходу)
 	startDefrost = 0;                               // время срабатывания датчика разморозки
 	timeNTP = 0;                                    // Время обновления по NTP в тиках (0-сразу обновляемся)
@@ -728,6 +744,7 @@ void HeatPump::resetSettingHP()
 	SETBIT1(Option.flags, fBeep);         //  Звук
 	SETBIT1(Option.flags, fNextion);      //  дисплей Nextion
 	SETBIT0(Option.flags, fHistory);      //  Сброс статистика на карту
+	Option.flags2 &= ~(HEATING_NONE | HEATING_PAUSE); // Новые ветви по умолчанию не включаются.
 	SETBIT0(Option.flags2, f2HistoryDetail); //  Детализация истории ВКЛ/ВЫКЛ компрессора выключена
 	SETBIT0(Option.flags, fSaveON);       //  флаг записи в EEPROM включения ТН
 	Option.sleep = 5;                    //  Время засыпания минуты
@@ -864,14 +881,33 @@ void HeatPump::get_datetime(char *var, char *ret)
 // при смене периода, яркость. Отличия от прежнего поведения (строгие 0/1,
 // границы там, где их не было) - tools/api/spec.md, раздел 15.
 // ---------------------------------------------------------------------------
-enum { O_ADDHEAT = 1, O_TCHART, O_CWCO, O_NXT, O_NXTW, O_NXTS, O_NXTD, O_BP };
+// Идентификаторы побочных действий опций; значения прежних hook сохранены.
+enum {
+    O_ADDHEAT = 1, // Совместимый старый список котла.
+    O_TCHART, // Период графиков.
+    O_CWCO, // Графики при работающем компрессоре.
+    O_NXT, // Включение дисплея.
+    O_NXTW, // Работа дисплея вместе с ТН.
+    O_NXTS, // Сон дисплея.
+    O_NXTD, // Яркость дисплея.
+    O_BP, // Генератор.
+    O_HEATCFG, // Порог температурной помощи котла.
+    O_HEATEN, // Общее разрешение котла.
+    O_HEATMODE, // Независимый температурный режим.
+    O_HEATPAUSE // Независимое разрешение пауз.
+};
 
 #define OO(f) offsetof(type_optionHP, f)
+// Подписи индексов режима: none, резерв и бивалент, завершающий nullptr.
 static const char *const apiLabAddHeat[] = { "none", "reserve", "bivalent", 0 };
 
+// Параметры опций: типы, диапазоны, права и hook для адресных побочных действий.
 static const ApiParam apiOhpTab[] = {
-	{ option_ADD_HEAT, apiLabAddHeat, 0, 2, 0, 1, PT_CALL, 0, MK_INT, O_ADDHEAT, 0 },   // два бита флагов -> три состояния
-	PN_I16(option_TEMP_RHEAT,  -30, 30,    100, OO(tempRHEAT),  0),
+	{ option_ADD_HEAT, apiLabAddHeat, 0, 2, 0, 1, PT_CALL, 0, MK_INT, O_ADDHEAT, 0 },   // совместимый список: none сохраняет общий запрет
+    { option_HEAT_ENABLED, 0, 0, 1, 0, 1, PT_CALL, 0, MK_BOOL, O_HEATEN, 0 },
+    { option_HEAT_MODE, apiLabAddHeat, 0, 2, 0, 1, PT_CALL, 0, MK_INT, O_HEATMODE, 0 },
+    { option_HEAT_PAUSE, 0, 0, 1, 0, 1, PT_CALL, 0, MK_BOOL, O_HEATPAUSE, 0 },
+	PNH_I16(option_TEMP_RHEAT, -30, 30,    100, OO(tempRHEAT),  0, O_HEATCFG),
 	PN_U16(option_PUMP_WORK,    0, 65535,  1,   OO(workPump),   0),
 	PN_U16(option_PUMP_PAUSE,   0, 65535,  1,   OO(pausePump),  0),
 	PN_U8 (option_ATTEMPT,      0, 255,    1,   OO(nStart),     0),
@@ -902,7 +938,7 @@ static const ApiParam apiOhpTab[] = {
 	PN_U16(option_DELAY_R4WAY,   0, 600,   1,   OO(delayR4WAY),   0),
 	PN_U16(option_DELAY_BOILER_SW,  0, 1200, 1, OO(delayBoilerSW), 0),
 	PN_U16(option_DELAY_BOILER_OFF, 0, 1200, 1, OO(delayBoilerOff), 0),
-	PN_BIT(option_fBackupPower, OO(flags), fBackupPower,        PT_B16, 0, 0, PF_UW, 0),  // тумблер на главной доступен роли user
+	PN_BIT(option_fBackupPower, OO(flags), fBackupPower,        PT_B16, 0, O_BP, PF_UW, 0),  // тумблер на главной доступен роли user
 	{ option_fBackupPowerInfo, 0, 0, 1, 0, 1, PT_CALL, PF_RO, MK_BOOL, O_BP, 0 },       // работа от генератора сейчас
 #ifdef SGENERATOR
 	PN_BIT(option_fBackupPowerAuto, OO(flags2), f2BackupPowerAuto, PT_B16, 0, 0, 0, 0),
@@ -912,10 +948,15 @@ static const ApiParam apiOhpTab[] = {
 
 static void *api_base_ohp(uint8_t) { return &HP.Option; }
 
+// Принимает hook опции и выходной буфер API; читает текущие настройки.
+// Возвращает код API без изменения разрешений, режима и опции пауз.
 static int api_get_ohp(uint8_t hook, uint8_t, ApiOut *o)
 {
 	switch(hook) {
-	case O_ADDHEAT: api_put_int(o, !GETBIT(HP.Option.flags, fAddHeat) ? 0 : !GETBIT(HP.Option.flags, fTypeRHEAT) ? 1 : 2); break;
+	case O_ADDHEAT: api_put_int(o, !(HP.Option.flags & HEATING_ENABLED) ? 0 : (int)HeatingModeFor(HP.Option.flags, HP.Option.flags2)); break;
+    case O_HEATEN: api_put(o, HP.Option.flags & HEATING_ENABLED ? "true" : "false"); break;
+    case O_HEATMODE: api_put_int(o, (int)HeatingModeFor(HP.Option.flags, HP.Option.flags2)); break;
+    case O_HEATPAUSE: api_put(o, HP.Option.flags2 & HEATING_PAUSE ? "true" : "false"); break;
 	case O_TCHART:  api_put_int(o, HP.Option.tChart); break;
 	case O_CWCO:    api_put(o, Charts_when_comp_on ? "true" : "false"); break;
 	case O_NXT:     api_put(o, GETBIT(HP.Option.flags, fNextion) ? "true" : "false"); break;
@@ -937,18 +978,35 @@ static bool api_bool(const char *v, int *out)
 	return false;
 }
 
+// Принимает вид настройки котла и строку старого/нового API.
+// Возвращает код API; сначала проверяет значение, затем меняет биты и адресно пересчитывает выход.
+static int api_heat_set(HeatingSetting setting, const char *value)
+{
+    int v;
+    if(setting == HeatingSetting::Enabled || setting == HeatingSetting::Pause) {
+        if(!api_bool(value, &v)) return AE_BAD_VALUE;
+    } else {
+        const float x = my_atof(value);
+        if(x == ATOF_ERROR || x < -32768 || x > 32767 || x != (float)(int)x) return AE_BAD_VALUE;
+        v = (int)x;
+    }
+    if(!HeatingSettingsSet(HP.Option.flags, HP.Option.flags2, setting, v)) return AE_RANGE;
+    if(DBG_ON(DBG_CFG)) journal.jprintf_time("CFG RHEAT set=%u value=%d\n", unsigned(setting), v);
+    HP.heatingSettingsChanged();
+    return AE_OK;
+}
+
+// Принимает hook, номер устройства и строку опций; возвращает код API.
+// Выполняет прежние побочные действия, котёл обрабатывается единым проверяющим обработчиком.
 static int api_set_ohp(uint8_t hook, uint8_t, const char *val)
 {
 	int b;
 	float x;
 	switch(hook) {
-	case O_ADDHEAT:
-		x = my_atof(val);
-		if(x == ATOF_ERROR || x != (float)(int)x) return AE_BAD_VALUE;
-		if(x < 0 || x > 2) return AE_RANGE;
-		if((int)x == 0) SETBIT0(HP.Option.flags, fAddHeat);
-		else { SETBIT1(HP.Option.flags, fAddHeat); if((int)x == 1) SETBIT0(HP.Option.flags, fTypeRHEAT); else SETBIT1(HP.Option.flags, fTypeRHEAT); }
-		return AE_OK;
+    case O_HEATEN: return api_heat_set(HeatingSetting::Enabled, val);
+    case O_HEATMODE: return api_heat_set(HeatingSetting::Mode, val);
+    case O_HEATPAUSE: return api_heat_set(HeatingSetting::Pause, val);
+    case O_ADDHEAT: return api_heat_set(HeatingSetting::Legacy, val);
 	case O_TCHART:
 		x = my_atof(val);
 		if(x == ATOF_ERROR) return AE_BAD_VALUE;
@@ -974,6 +1032,10 @@ static int api_set_ohp(uint8_t hook, uint8_t, const char *val)
 static void api_after_ohp(uint8_t hook)
 {
 	switch(hook) {
+	case O_BP: HP.revokeHeating(); break; // Оба фронта генератора снимают старое решение.
+    case O_HEATCFG:
+        if(DBG_ON(DBG_CFG)) journal.jprintf_time("CFG RHEAT temp_rheat=%d\n", int(HP.Option.tempRHEAT));
+        HP.heatingSettingsChanged(); break; // Порог сбрасывает только температурную ветвь.
 	case O_NXTW: case O_NXTS: HP.updateNextion(false); break;
 #ifdef NEXTION
 	case O_NXTD: myNextion.set_dim(HP.Option.dim); break;

@@ -26,17 +26,15 @@
  * конфигурации разрешаются так же, как в главной единице трансляции.
  * Проверено сверкой размеров методов.
  */
-#include "HeatPump.h"     // HeatPump, HP, устройства, датчики, Charts[]
-#include "../hw/Nextion.h"      // myNextion - обновление дисплея из vUpdate
+#include "HeatPump.h"       // HeatPump, HP, устройства, датчики, Charts[]
+#include "ClimateControl.h" // цели и решения компрессорного регулятора
+#include "OverheatCalc.h"    // OHN_*: какие датчики нужны правилу перегрева
+#include "../hw/Nextion.h"  // myNextion - обновление дисплея из vUpdate
+#include "../util/DateTime.h" // Метка для предупреждений только в консоли
 
 // ---------------------------------------------------------------------------
 // Описание базового класса для работы Теплового Насоса  ==false
 // ---------------------------------------------------------------------------
-#include "HeatPump.h"
-#include "ClimateControl.h"  // решение об управлении компрессором
-#include "../util/DateTime.h" // Метка для предупреждений только в консоли
-#include "OverheatCalc.h"    // OHN_*: какие датчики нужны правилу перегрева
-
 // Имя активной модели для событий, зарегистрированных общим кодом ТН.
 // Имя активного драйвера в записях каталога.
 #ifdef FC_VACON
@@ -60,7 +58,7 @@ boolean  Charts_when_comp_on = false;
 #define PUMPS_OFF         Pumps(false, DELAY_AFTER_SWITCH_RELAY)              // Выключить насосы
 // Макросы по работе с компрессором в зависимости от наличия инвертора
 #define COMPRESSOR_ON   { if(dFC.get_present()) dFC.start_FC(); else dRelay[RCOMP].set_ON(); startCompressor = Uptime_s(); }  // Включить компрессор в зависимости от наличия инвертора
-#define COMPRESSOR_OFF  { if(dFC.get_present()) dFC.stop_FC(); else dRelay[RCOMP].set_OFF(); stopCompressor = Uptime_s(); } // Выключить компрессор в зависимости от наличия инвертора
+#define COMPRESSOR_OFF  { if(dFC.get_present()) dFC.stop_FC(); else dRelay[RCOMP].set_OFF(); set_stopCompressor(); } // Выключить компрессор в зависимости от наличия инвертора
 
 // Снимает все запросы с RCOMP, включая ручной. При управлении приводом по шине отправляет команду аварийного останова.
 // Возвращает true, если останов отдан. Причину аварии регистрирует вызывающий код.
@@ -228,7 +226,54 @@ void HeatPump::set_Warning(ErrorCatalog::Code code, const char *device, uint16_t
 	}
 }
 
-// Межблокировки выходов (Safety.h). Этап наблюдения: отказ только пишется в журнал, переключение выполняет вызывающий.
+// Снимает допуск и все источники реле котла. При stop фиксирует защёлку останова
+// и отменяет запрос циркуляции компрессора. Возвращаемого значения нет.
+void HeatPump::revokeHeating(bool stop)
+{
+	const uint32_t irq = irqSave();
+	++heatGeneration;
+	if(stop) { ++heatStopGeneration; heatStopped = true;
+        heatingControl.resetRequest(); heatingControl.flowPending = false; heatingFlowFault = false;
+    }
+	irqRestore(irq);
+    if(stop) requestCompressorCirculation(false);
+	if(dRelay[RHEAT].get_present()) dRelay[RHEAT].set_AllOFF(true);
+}
+
+// Вызывается только после успешного запуска. STOP во время прокачки не может
+// быть снят запоздавшим завершением StartResume; внутренний configHP не мешает пуску.
+void HeatPump::resumeHeating(uint32_t stopGeneration)
+{
+	const uint32_t irq = irqSave();
+	bool pending = command == pSTOP || command == pRESET || command == pWAIT || command == pREPEAT;
+	for(uint8_t i = 0; i < cmdq.count; ++i) {
+		const uint8_t c = cmdq.cmd[CommandQueue_Index(&cmdq, i)];
+		pending |= c == pSTOP || c == pRESET || c == pWAIT || c == pREPEAT;
+	}
+	if(stopGeneration == heatStopGeneration && !pending && get_State() == pWORK_HP && !activeError.code) {
+		++heatGeneration;
+		heatStopped = false;
+	}
+	irqRestore(irq);
+}
+
+// Принимает поколение решения и проверяет общий допуск непосредственно перед ON.
+// Возвращает разрешение автоматики/ручного источника; оценка без IO, ошибки передаются сервису.
+bool HeatPump::heatingRelayAllowed(uint32_t generation, bool manual)
+{
+    const HeatingResult out = evaluateHeating();
+    return out.allowed && (manual || (generation == heatGeneration && out.request));
+}
+
+// Без аргументов обслуживает действующий и новый запрос котла между итерациями ПИД.
+// Применяет реле/циркуляцию и регистрирует отложенные ошибки вне IRQ.
+void HeatPump::serviceHeatingSafety()
+{
+    serviceHeatingControl();
+}
+
+// Принимает выход, команду и источник; оценивает прежние наблюдаемые ограничения.
+// Возвращает причину Safety; действующие допуски RHEAT/циркуляции проверяются исполнителем.
 SAFETY_WHY HeatPump::safety_check(SAFETY_OUT out, bool on, const char *name, const char *src)
 {
 	SafetyState s;
@@ -266,6 +311,8 @@ static void logCatalogEvent(EventLevel level, ErrorCatalog::Code code, const cha
 // Возвращает false при отказе команды инвертору и запрещает автоматический повторный пуск.
 bool HeatPump::stopForError()
 {
+	// Даже если компрессор уже стоит, котёл снимается до Modbus и регистрации ошибки.
+	revokeHeating(true);
 	if(!is_compressor_on()) {
 		const uint32_t irq = irqSave();
 		const bool stopped = !activeError.stopFailed;
@@ -277,7 +324,7 @@ bool HeatPump::stopForError()
 		set_stopCompressor();
 		if(compressorWasOn)
 			journal.event(Journal::Stamp::Time, "COMP", "OFF", "Аварийный останов компрессора");
-		stopBoilerDischarge("аварийный останов");
+		finishBoilerDischarge(BoilerDischargeResult::Interrupted, "аварийный останов");
 		const uint32_t irq = irqSave();
 		activeError.stopFailed = false;
 		irqRestore(irq);
@@ -333,6 +380,7 @@ void HeatPump::record_StoppedError(ErrorCatalog::Code code, const char *device,
                                   ErrorDetail detail, const char *meaning)
 {
 	if(code == ErrorCatalog::Code::kOK) return;
+	revokeHeating(true); // Прямой отчёт уже остановленного привода также снимает котёл до журнала.
 
 	char source[sizeof(activeError.source)]{};
 	char note[sizeof(activeError.text)]{};
@@ -472,9 +520,11 @@ void HeatPump::Reset_TempErrors()
 	for(uint8_t i=0; i<TNUMBER; i++) sTemp[i].Reset_Errors();
 }
 
-// Меняет состояние ТН, сохраняет признак работы и пишет подтверждённый переход.
+// Принимает новое состояние ТН и отзывает допуск котла при выходе из рабочего режима.
+// Сохраняет признак работы, пишет подтверждённый переход и возвращает факт смены состояния.
 boolean HeatPump::setState(TYPE_STATE_HP st)
 {
+	if(st != pWORK_HP) revokeHeating(st != pSTARTING_HP); // До журнала/EEPROM и раннего выхода.
 	if(st == Status.State) return false;
 	switch(st) {
 	case pOFF_HP:
@@ -511,7 +561,8 @@ boolean HeatPump::setState(TYPE_STATE_HP st)
 	return true;
 }
 
-// возвращает строку с найденными датчиками
+// Принимает буфер результата, сканирует 1-Wire только вне рабочего состояния.
+// Записывает найденные датчики, отзывает старые проводные измерения до нового цикла.
 void HeatPump::scan_OneWire(char *result_str)
 {
 	if(get_State() == pWORK_HP) {   // ТН работает
@@ -519,10 +570,13 @@ void HeatPump::scan_OneWire(char *result_str)
 	}
 	if(!OW_scan_flags && OW_prepare_buffers()) {
 		OW_scan_flags = 1; // Идет сканирование
+        heatingScanSeen = true; heatingScanSequence = circuitMeasurements.sequence;
+        serviceHeatingSafety();
 		journal.jprintf("Scan 1-Wire:\n");
 		OneWireBus.Scan(result_str);
 		journal.jprintf("Found: %d\n", OW_scanTableIdx);
-		OW_scan_flags = 0;
+		heatingScanSequence = circuitMeasurements.sequence;
+        OW_scan_flags = 0;
 	}
 }
 
@@ -608,12 +662,17 @@ void HeatPump::set_profile()
 	Option.numProf = Prof.get_idProfile();
 }
 
-// Сменить рабочий профиль. Одна точка входа для расписания (UpdateHP) и веб-действия profile.load: копирование
-// слота идёт одним блоком внутри Prof.load, номер профиля запоминается после него.
+// По номеру слота загружает профиль из расписания или веб-действия, отзывая допуск котла.
+// При успехе сохраняет номер профиля. Возвращает код результата Prof.load.
 int32_t HeatPump::switch_profile(int8_t num)
 {
+	heatChangingProfile = true;
+    heatingControl.resetRequest(); heatingControl.flowPending = false; heatingFlowFault = false;
+	revokeHeating(); // Старое решение не должно пережить загрузку нового профиля.
 	const int8_t previous = Prof.get_idProfile();
 	const int32_t r = Prof.load(num);
+	revokeHeating(); // Решение, рассчитанное во время загрузки, тоже недействительно.
+	heatChangingProfile = false;
 	if(r >= 0) {
 		set_profile();
 		if(Option.numProf != previous)
@@ -680,8 +739,11 @@ void HeatPump::set_nextMode()
 
 // Изменить целевую температуру с проверкой допустимости значений
 // Параметр само ИЗМЕНЕНИЕ температуры
+// Меняет выбранную уставку дома на dt с сохранением прежних диапазонов.
+// Возвращает итоговую температуру; ревизия охватывает прямую запись из панели/команд.
 int16_t HeatPump::setTargetTemp(int16_t dt)
 {
+    ClimateContextWrite contextWrite(true, false);
 	switch((int)get_modeHouse())   // проверка для режима ДОМА
 	{
 	case pOFF:
@@ -708,53 +770,37 @@ int16_t HeatPump::setTargetTemp(int16_t dt)
 	return 0;
 }
 
+// Читает текущую цель охлаждения из профиля и расписания; аргументов нет.
+// Возвращает сотые °C без изменения настроек и без часовой/погодной поправки отопления.
 int16_t HeatPump::get_targetTempCool()
 {
-	int16_t T;
-	T = TargetIsTemp1(get_ruleCool(), GETBIT(Prof.Cool.flags, fTarget)) ? Prof.Cool.Temp1 : Prof.Cool.Temp2;
-	T += Schdlr.get_temp_change();
-	return T;
+    return ClimateHouseTarget(Prof.Cool, GETBIT(Prof.Cool.flags, fTarget), true,
+                              0, 0, Schdlr.get_temp_change());
 }
 
+// Читает цель отопления, час, улицу и поправку расписания; аргументов нет.
+// Возвращает сотые °C с прежними часовыми и погодными ограничениями.
 int16_t HeatPump::get_targetTempHeat()
 {
-	int16_t T;
-	T = TargetIsTemp1(get_ruleHeat(), GETBIT(Prof.Heat.flags, fTarget)) ? Prof.Heat.Temp1 : Prof.Heat.Temp2;
-	if(Prof.Heat.add_delta_temp != 0) {
-		int8_t h = rtcSAM3X8.get_hours();
-		if((Prof.Heat.add_delta_end_hour >= Prof.Heat.add_delta_hour && h >= Prof.Heat.add_delta_hour && h <= Prof.Heat.add_delta_end_hour)
-			|| (Prof.Heat.add_delta_end_hour < Prof.Heat.add_delta_hour && (h >= Prof.Heat.add_delta_hour || h <= Prof.Heat.add_delta_end_hour)))
-			T += Prof.Heat.add_delta_temp;
-	}
-
-	if(Prof.Heat.kWeatherTarget != 0) { // Погодозависимость
-		int32_t tmp = Prof.Heat.kWeatherTarget * (Prof.Heat.WeatherBase * 100 - sTemp[TOUT].get_Temp()) / 1000;
-		int32_t tmp_r = Prof.Heat.WeatherTargetRange * 10;
-		if(tmp > tmp_r) tmp = tmp_r;
-		else if(tmp < -tmp_r) tmp = -tmp_r;
-		T += tmp;
-	}
-	T += Schdlr.get_temp_change();
-	return T;
+    return ClimateHouseTarget(Prof.Heat, GETBIT(Prof.Heat.flags, fTarget), false,
+                              rtcSAM3X8.get_hours(), sTemp[TOUT].get_Temp(), Schdlr.get_temp_change());
 }
 
 // ИЗМЕНИТЬ целевую температуру бойлера с проверкой допустимости значений
+// Меняет целевую температуру бака на dt с сохранением прежнего диапазона.
+// Возвращает итоговую температуру; ревизия охватывает прямую запись из панели/команд.
 int16_t HeatPump::setTempTargetBoiler(int16_t dt)
 {
+    ClimateContextWrite contextWrite(true, false);
   if ((Prof.Boiler.TempTarget+dt>=5.0*100)&&(Prof.Boiler.TempTarget+dt<=90.0*100))   Prof.Boiler.TempTarget=Prof.Boiler.TempTarget+dt;
   return Prof.Boiler.TempTarget;     
 }
 
-// Получить целевую температуру бойлера с учетом корректировки
+// Читает профиль бака и текущий час, аргументов нет.
+// Возвращает цель ГВС с часовой поправкой, не изменяя профиль.
 int16_t HeatPump::get_boilerTempTarget()
 {
-	 if(Prof.Boiler.add_delta_temp != 0) {
-		int8_t h = rtcSAM3X8.get_hours();
-		if((Prof.Boiler.add_delta_end_hour >= Prof.Boiler.add_delta_hour && h >= Prof.Boiler.add_delta_hour && h <= Prof.Boiler.add_delta_end_hour)
-			|| (Prof.Boiler.add_delta_end_hour < Prof.Boiler.add_delta_hour && (h >= Prof.Boiler.add_delta_hour || h <= Prof.Boiler.add_delta_end_hour)))
-			return Prof.Boiler.TempTarget + Prof.Boiler.add_delta_temp;
-	 }
-	 return Prof.Boiler.TempTarget;
+    return ClimateDhwTarget(Prof.Boiler, rtcSAM3X8.get_hours());
 }
 
 // Получить целевую температуру отопления
@@ -779,9 +825,12 @@ void HeatPump::getTargetTempStr(char *rstr)
 // ---- ОСНОВНЫЕ ФУНКЦИИ РАБОТЫ ТН ----
 // ---------------------------------------------------------------------------
 
-// Все реле выключить
+// Без аргументов снимает допуск нагрева, отключает все реле и пишет в журнал.
+// Возвращаемого значения нет; используются штатные защиты релейного исполнителя.
 void HeatPump::relayAllOFF()
 {
+	revokeHeating(true); // Общий OFF не должен переживаться старым решением автоматики.
+    requestCompressorCirculation(false);
   uint8_t i;
   journal.jprintf(" All relay off\n");
   for(i=0;i<RNUMBER;i++)  dRelay[i].set_AllOFF();      // Выключить все реле, и включённые вручную тоже (6.2)
@@ -817,6 +866,10 @@ void HeatPump::observeBoilerTemperature(int16_t temperature, int16_t limit, bool
 boolean HeatPump::switchBoiler(boolean b)
 {
 	if(b && boilerHeatBlocked()) return false;
+	if(b) {
+        revokeHeating(); // До перевода клапана и любых ожиданий.
+        if(!waitCirculationTail(true)) return onBoiler;
+    }
 	if(b != onBoiler) {            // Не переносить интеграл и предыдущую ошибку в другой режим
 		resetPID();
 #ifdef EEV_DEF
@@ -861,13 +914,13 @@ boolean HeatPump::switchBoiler(boolean b)
 // Если реле нет то ничего не делает возвращает false
 // Проверяет паузу 60 секунд после включения компрессора, и только после этого начинает управлять EVI
 
-// Включить или выключить насосы контуров и то что требуется для ГВС (трех-ходовой или насос) первый параметр их желаемое состояние
-// Второй параметр параметр задержка после включения/выключения мсек. отдельного насоса (борьба с помехами)
-// Идет проверка на необходимость изменения состояния насосов
-// Генерятся задержки для защиты компрессора, есть задержки между включениями насосов для уменьшения помех
-// Не забываем что здесь устанавливается onBoiler, по этому сначала вызывается Pumps потом switchBoiler
+// Принимает запрос насосов b и межрелейную задержку d в миллисекундах.
+// Применяет маршрут, насосы и выбеги; обновляет onBoiler и журнал фактических изменений.
 void HeatPump::Pumps(boolean b, uint16_t d)
 {
+	if(!b) revokeHeating(); // До любого ожидания и снятия циркуляции.
+    requestCompressorCirculation(b);
+    if(b && (get_modWork() & pBOILER) && !waitCirculationTail(true)) return;
 	const bool inWas  = dRelay[PUMP_IN].get_Relay();
 	const bool outWas = dRelay[PUMP_OUT].get_Relay();
 	const bool inPresent  = dRelay[PUMP_IN].get_present();
@@ -894,7 +947,7 @@ if(b && (get_modWork() & pBOILER)){
 
 	if(!b && dRelay[PUMP_IN].get_flag(fR_StatusMain)) {
 		journal.jprintf(" Delay: stop IN pump.\n");
-		Watchdog_SleepHere(DELAY_BEFORE_STOP_IN_PUMP * 1000); // задержка перед выключениме гео насоса после выключения компрессора (облегчение останова)
+        Watchdog_SleepHere(compressorInputRemaining());
 	}
 	
 	dRelay[PUMP_IN].set_Relay(b);             // Реле включения насоса входного контура  (геоконтур)
@@ -902,18 +955,14 @@ if(b && (get_modWork() & pBOILER)){
 	if(!b && (dRelay[RPUMPO].get_flag(fR_StatusMain) // пауза перед выключением насосов контуров, если нужно
 	)){ // Насосы выключены и будут выключены, нужна пауза идет останов компрессора (новое значение выкл  старое значение вкл)
 		journal.jprintf(" Delay: stop OUT pump.\n");
-		Watchdog_SleepHere(Option.delayOffPump * 1000); // задержка перед выключениме насосов после выключения компрессора (облегчение останова)
+        // Дождаться только остатка общего выбега от фактического OFF.
+        waitCirculationTail(false);
 	} else {
 		_delay(d);                                // Задержка на d мсек
 	}
 
-#ifdef R3WAY  
-	dRelay[PUMP_OUT].set_Relay(b);                 // Реле включения насоса выходного контура  (отопление и ГВС)
-	_delay(d);                                     // Задержка на d мсек
-#else
-   	dRelay[RPUMPO].set_Relay(b);                	// насос отопления
-   	_delay(d); 										// Задержка на d мсек
-#endif // R3WAY
+    applyCirculation(); // Общий исполнитель для обоих вариантов гидравлики.
+    _delay(d);
    	if(!b) {
    		SETBIT0(flags, fHP_BoilerTogetherHeat);
    	}
@@ -1002,6 +1051,8 @@ bool sensor_usable(sensorTemp &s)
 	return true;
 }
 
+// Проверяет обязательные роли выбранного дома/ГВС и правило перегрева ЭРВ; аргументов нет.
+// Возвращает первый непригодный датчик либо NULL; требования запуска и их порядок сохранены.
 sensorTemp *HeatPump::CheckSensors()
 {
 	type_settingHP *st = get_modeHouseSettings();
@@ -1036,6 +1087,7 @@ sensorTemp *HeatPump::CheckSensors()
 // Параметр задает что делаем true-старт, false-возобновление
 void HeatPump::StartResume(boolean start)
 {
+	const uint32_t heatingStart = heatStopGeneration;
 #ifdef USE_UPS
 	if(NO_Power) {
 		NO_Power = 2; // Resume after
@@ -1094,13 +1146,13 @@ xGoWait:
 	Status.ret = pNone;                                    // Состояние алгоритма
 	lastEEV = -1;                                          // -1 это признак того что слежение eev еще не работает (выключения компрессора  не было)
 
-	if(startPump)                                      // Если задача не остановлена то остановить (0 - останов задачи, 1 - запуск, 2 - в работе (выкл), 3 - в работе (вкл))
+	if(startPump)                                      // Если плановая прокачка разрешена, остановить её.
 	{
-		startPump = 0;                                     // Поставить признак останова задачи насос
+		startPump = false;                                     // Поставить признак останова задачи насос
 	    if(get_workPump()) journal.jprintf(" %s: Pumps in pause %s. . .\n",(char*)__FUNCTION__, "OFF");
 	}
 
-	stopBoilerDischarge("начат пуск ТН");
+	finishBoilerDischarge(BoilerDischargeResult::Interrupted, "начат пуск ТН");
 	offBoiler = 0;                                         // Бойлер никогда не выключался
 #ifdef DEFROST
 	defrostFails = 0;                                      // счёт неудачных оттаек - заново
@@ -1229,6 +1281,7 @@ xGoWait:
 	// ---- 10. Сохранение состояния ----
 	if(get_State() != pSTARTING_HP) return;                   // Могли нажать кнопку стоп, выход из процесса запуска
 	setState(pWORK_HP);
+	resumeHeating(heatingStart);
 
 	// ---- 11. Запуск задачи обновления ТН ----
 	if(start) {
@@ -1237,11 +1290,11 @@ xGoWait:
 	}
 }
 
-// ---- STOP/WAIT ----
-// Функция Останова/Ожидания ТН  - возвращает код ошибки
-// Параметр задает что делаем true-останов, false-ожидание
+// Принимает stop для полного останова или перехода в ожидание.
+// Снимает допуск котла до ожиданий, останавливает ТН. Возвращаемого значения нет.
 void HeatPump::StopWait(boolean stop)
 {  
+  revokeHeating(true); // До ранних выходов, ожидания ХОД и задержек насосов.
   if (stop)
   {
     if ((get_State()==pOFF_HP)||(get_State()==pSTOPING_HP)) return;    // Если ТН выключен или выключается ничего не делаем
@@ -1267,17 +1320,13 @@ void HeatPump::StopWait(boolean stop)
     
   if(startPump)
   {
-     startPump = 0;                                    // Поставить признак что насос выключен
+     startPump = false;                                    // Поставить признак что насос выключен
      if(get_workPump()) journal.jprintf(" %s: Pumps in pause %s. . .\n",(char*)__FUNCTION__, "OFF");
   }
 
  // Принудительное выключение отдельных узлов ТН если они есть в конфиге
   #ifdef RBOILER  // управление дополнительным ТЭНом бойлера
      dRelay[RBOILER].set_OFF();  // выключить ТЭН бойлера
-  #endif
-
-  #ifdef RHEAT  // управление  ТЭНом отопления
-     dRelay[RHEAT].set_OFF();     // выключить ТЭН отопления
   #endif
 
   #ifdef RPUMPB  // управление  насосом циркуляции ГВС
@@ -1305,9 +1354,21 @@ void HeatPump::resetPID()
 
 
 #ifdef RBOILER  // управление дополнительным ТЭНом бойлера
-// Проверка на необходимость греть бойлер дополнительным теном (true - надо греть) ВСЕ РЕЖИМЫ
-boolean HeatPump::boilerAddHeat()
+// Принимает причину завершения и признак штатного окончания обеззараживания.
+// Сбрасывает его память, при штатном окончании отмечает время; регистрирует прежнее событие.
+void HeatPump::finishSalmonella(const char *reason, bool completed)
 {
+    onSalmonella = false; startSalmonella = 0;
+    if(completed) doneSalmonella = Uptime_s();
+    if(completed) journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", reason, (int)sTemp[TBOILER].get_Temp());
+    else journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", reason);
+}
+
+// Рассчитывает запрос ТЭНа по текущему контексту ГВС, обновляет память догрева/обеззараживания.
+// Возвращает необходимость нагрева; resetHeater и clearUrgent передают действия исполнителю, реле не меняет.
+boolean HeatPump::boilerAddHeat(bool &resetHeater, bool &clearUrgent)
+{
+	resetHeater = clearUrgent = false;
 	if(get_State() != pWORK_HP) return false; // работа ТЭНа бойлера разрешена если только работает ТН, в противном случае выкл
 	if (!is_BoilerHeaterAllowed())  { // если переключение на ходу на резервный источник то сбросить догрев бойлера
 		flagRBOILER = false;
@@ -1327,77 +1388,48 @@ boolean HeatPump::boilerAddHeat()
 				if(T < SALMONELLA_TEMP) return true; // Включить обеззараживание
 				if(GETBIT(Prof.Boiler.flags, fSalmonellaHold)) return ClimateDecideSalmonellaHold(T, SALMONELLA_TEMP, dRelay[RBOILER].get_Relay()); // Длительная обработка: стабилизация температуры обеззараживания, гистерезис 0.5 градуса
 				else {  // Обычная обработка: только до достижения температуры и сразу выключение
-					onSalmonella = false;
-					startSalmonella = 0;
-					doneSalmonella = Uptime_s();
-					journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Достигнута целевая температура, %.2d °C", (int)sTemp[TBOILER].get_Temp());
+					finishSalmonella("Достигнута целевая температура, %.2d °C", true);
 					return false;
 				}
 			} else {  // Время вышло, выключаем, и идем дальше по алгоритму
-				onSalmonella = false;
-				startSalmonella = 0;
-				doneSalmonella = Uptime_s();
-				journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Время цикла истекло, %.2d °C", (int)sTemp[TBOILER].get_Temp());
+				finishSalmonella("Время цикла истекло, %.2d °C", true);
 			}
 		}
 	} else if(onSalmonella) { // если сальмонеллу отключили на ходу выключаем и идем дальше по алгоритму
-		onSalmonella = false;
-		startSalmonella = 0;
-		journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Обеззараживание отключено");
+		finishSalmonella("Обеззараживание отключено", false);
 	}
 
-	// Выход из режима «бойлер греет только ТЭН» (выключили флаг или включили генератор): обычная логика догрева видит включённое реле как
-	// «ТЭН уже греет» и дожимала бы им до цели вместо нагрева ТН, поэтому начинаем с выключенного ТЭНа
-	if(heaterOnlyPrev && !is_boilerHeaterOnly()) { dRelay[RBOILER].set_OFF(); flagRBOILER = false; }
-	heaterOnlyPrev = is_boilerHeaterOnly();
-
-	// Бойлер греет только ТЭН: ТН бойлер не греет, ТЭН по гистерезису одной цели (без температуры догрева и догрева «по расписанию»)
-	if(heaterOnlyPrev)
-	{
-		flagRBOILER = false;                                                             // признак догрева после ТН здесь не используется
-		if(!GETBIT(Prof.SaveON.flags, fBoilerON) || !scheduleBoiler()) return false;     // бойлер выключен или расписание запрещает
-		HeaterOnlyOut h = ClimateDecideHeaterOnlyBoiler(T, get_boilerTempTarget(), Prof.Boiler.dTemp, HeatBoilerUrgently, dRelay[RBOILER].get_Relay());
-		if(h.clear_urgent && HeatBoilerUrgently) set_HeatBoilerUrgently(false);          // цель достигнута: срочный нагрев закончен
-		return h.heat;
-	}
-
-	// Догрев бойлера
-
-	if(GETBIT(Prof.SaveON.flags, fBoilerON) && scheduleBoiler()) // Если разрешено греть бойлер согласно расписания И Бойлер включен
-	{
-		if(GETBIT(Prof.Boiler.flags, fTurboBoiler))  // Если турбо режим, то повторяем за Тепловым насосом (грет или не греть)
-		{
-			if(T < Prof.Boiler.tempRBOILER) return onBoiler;   // работа параллельно с ТН  если температура МЕНЬШЕ догрева то повторяем работу ТН
-		}
-		if(GETBIT(Prof.Boiler.flags, fAddHeating))  // Включен догрев
-		{
-			int16_t b_target = get_boilerTempTarget();
-			if(!flagRBOILER && (T < b_target - (HeatBoilerUrgently ? 10 : Prof.Boiler.dTemp))) {  // Бойлер ниже гистерезиса - ставим признак необходимости включения Догрева (но пока не включаем ТЭН)
-			    flagRBOILER = true;
-				return false;
-			}
-			if(!flagRBOILER || onBoiler) return false; // флажка нет или работает бойлер, но догрев не включаем
-			else {
-				if(T < b_target && (T >= Prof.Boiler.tempRBOILER - Prof.Boiler.dAddHeat || dRelay[RBOILER].get_Relay() || GETBIT(Prof.Boiler.flags, fAddHeatingForce))) {  // Греем тэном
-					return true;
-				} else { // бойлер выше целевой температуры - цель достигнута или греть тэном еще рано
-					flagRBOILER = false;
-					return false;
-				}
-			}
-		} else { // ТЭН не используется (сняты все флажки)
-			flagRBOILER = false;
-			return false;
-		}
-	} else { // Бойлер сейчас запрещен
-		flagRBOILER = false;
-		return false;
-	}
-
+    const bool heaterOnly = is_boilerHeaterOnly();
+    resetHeater = heaterOnlyPrev && !heaterOnly; // Выход из «только ТЭН» начинает догрев с выключенного реле.
+    if(resetHeater) flagRBOILER = false;
+    heaterOnlyPrev = heaterOnly;
+    const bool relayOn = !resetHeater && dRelay[RBOILER].get_Relay();
+    const bool allowed = GETBIT(Prof.SaveON.flags, fBoilerON) && scheduleBoiler();
+    if(heaterOnly) {
+        flagRBOILER = false;
+        if(!allowed) return false;
+        const HeaterOnlyOut h = ClimateDecideHeaterOnlyBoiler(T, get_boilerTempTarget(), Prof.Boiler.dTemp, HeatBoilerUrgently, relayOn);
+        clearUrgent = h.clear_urgent && HeatBoilerUrgently;
+        return h.heat;
+    }
+    if(!allowed) { flagRBOILER = false; return false; }
+    if(GETBIT(Prof.Boiler.flags, fTurboBoiler) && T < Prof.Boiler.tempRBOILER) return onBoiler;
+    if(!GETBIT(Prof.Boiler.flags, fAddHeating)) { flagRBOILER = false; return false; }
+    const int16_t target = get_boilerTempTarget();
+    if(!flagRBOILER && T < target - (HeatBoilerUrgently ? 10 : Prof.Boiler.dTemp)) {
+        flagRBOILER = true; // Первый проход только запоминает запрос догрева.
+        return false;
+    }
+    if(!flagRBOILER || onBoiler) return false;
+    const bool heat = T < target && (T >= Prof.Boiler.tempRBOILER - Prof.Boiler.dAddHeat ||
+                                    relayOn || GETBIT(Prof.Boiler.flags, fAddHeatingForce));
+    if(!heat) flagRBOILER = false;
+    return heat;
 }
 #endif
 
-// Проверить расписание бойлера true - нужно греть false - греть не надо, если расписание выключено то возвращает true
+// Читает срочность, флаг расписания и текущие день/час; аргументов нет.
+// Возвращает разрешение расписания ГВС, не меняет настройки и выходы.
 boolean HeatPump::scheduleBoiler()
 {
 	if(HeatBoilerUrgently) return true;
@@ -1409,38 +1441,32 @@ boolean HeatPump::scheduleBoiler()
 	return true;
 }
 
-// Управление температурой в зависимости от режима
-#define STR_REDUCED "Reduced FC"   // Экономим место
-#define STR_FREQUENCY " FC> %.2f\n" // Экономим место
-// Итерация по управлению Бойлером
-// возврат что надо делать компрессору, функция НЕ управляет компрессором а только выдает необходимость включения компрессора
+// Без аргументов рассчитывает запрос ТЭНа, применяет его и проверяет условия ГВС/сброса тепла.
+// Возвращает команду компрессора по снимку; адресные допуски выходов и порядок действий сохранены.
 MODE_COMP  HeatPump::UpdateBoiler()
 {
 	if(boilerHeatBlocked()) return pCOMP_OFF;
-#ifdef RBOILER  // управление дополнительным ТЭНом бойлера
-	if(boilerAddHeat()) { // Дополнительный нагреватель бойлера - нужно греть
-		if(get_State() == pOFF_HP || get_State() == pSTOPING_HP) { // Если ТН выключен или выключается
-			dRelay[RBOILER].set_OFF();
-			flagRBOILER = false;
-			return pCOMP_OFF;
-		}
-		if(is_BoilerHeaterAllowed()) {   // Включение ТЭНа бойлера если он не запрещен (не на генераторе)
-			dRelay[RBOILER].set_ON();
-			SETBIT0(flags, fHP_BoilerTogetherHeat);
-		}
-		if(!GETBIT(Prof.Boiler.flags, fTurboBoiler)) return pCOMP_OFF;
-	} else {
-		if(dRelay[RBOILER].get_Relay()) set_HeatBoilerUrgently(false);
-		dRelay[RBOILER].set_OFF();
-		if(get_State() == pOFF_HP || get_State() == pSTOPING_HP) { // Если ТН выключен или выключается
-			return pCOMP_OFF;
-		}
-	}
+#ifdef RBOILER
+    bool resetHeater, clearUrgent;
+    const bool heat = boilerAddHeat(resetHeater, clearUrgent);
+    if(resetHeater) dRelay[RBOILER].set_OFF(); // До применения срочности и новой команды.
+    if(clearUrgent) set_HeatBoilerUrgently(false);
+    const bool stopped = get_State() == pOFF_HP || get_State() == pSTOPING_HP;
+    if(heat && !stopped) {
+        if(is_BoilerHeaterAllowed()) {
+            dRelay[RBOILER].set_ON();
+            SETBIT0(flags, fHP_BoilerTogetherHeat);
+        }
+        if(!GETBIT(Prof.Boiler.flags, fTurboBoiler)) return pCOMP_OFF;
+    } else {
+        if(heat) flagRBOILER = false;
+        else if(dRelay[RBOILER].get_Relay()) set_HeatBoilerUrgently(false);
+        dRelay[RBOILER].set_OFF();
+    }
 #else
-	if(get_State() == pOFF_HP || get_State() == pSTOPING_HP) { // Если ТН выключен или выключается
-		return pCOMP_OFF;
-	}
+    const bool stopped = get_State() == pOFF_HP || get_State() == pSTOPING_HP;
 #endif
+    if(stopped) return pCOMP_OFF;
 	if(is_boilerHeaterOnly()) return pCOMP_OFF;     // Бойлер греет только ТЭН: ТН бойлер не греет, дальше (расписание, сброс тепла, компрессор) не идём
 	if(!GETBIT(Prof.SaveON.flags,fBoilerON) || (!scheduleBoiler() && !GETBIT(Prof.Boiler.flags,fScheduleAddHeat))) // Если запрещено греть бойлер согласно расписания ИЛИ  Бойлер выключен, выходим и можно смотреть отопление
 	{
@@ -1461,10 +1487,7 @@ MODE_COMP  HeatPump::UpdateBoiler()
 		if(Status.prev == pBdis) {
 			if(offBoiler + Prof.Boiler.Reset_Time < Uptime_s()) {
 				switchBoiler(true);    // Переключиться на ходу на ГВС
-				if(dischargeActive) {
-					dischargeActive = false;
-					journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла завершён");
-				}
+				finishBoilerDischarge(BoilerDischargeResult::Completed, "истекло время сброса");
 			} else {
 				Status.ret = pBdis;
 				return pCOMP_NONE;
@@ -1482,325 +1505,47 @@ MODE_COMP  HeatPump::UpdateBoiler()
 		}
 	}
 
-	// Дальше - расчёт, он в ClimateDecideBoiler. Выше осталась
-	// оркестровка: ТЭН бойлера, сброс тепла в отопление, расписание. Их
-	// нельзя выразить решением - это действия над реле и режимом.
-	ClimateIn  in;
-	ClimateOut out;
-
-	in.use_pid          = dFC.get_present() && GETBIT(Prof.Boiler.flags, fBoilerPID);
-	in.tboiler          = sTemp[TBOILER].get_Temp();
-	in.target           = get_boilerTempTarget();
-	in.turbo            = GETBIT(Prof.Boiler.flags, fTurboBoiler);
-	in.add_heating      = GETBIT(Prof.Boiler.flags, fAddHeating);
-	in.heater_allowed   = is_BoilerHeaterAllowed();
-	in.urgent           = HeatBoilerUrgently;
-	in.tempRBOILER      = Prof.Boiler.tempRBOILER;
-	in.dAddHeat         = Prof.Boiler.dAddHeat;
-	in.dTemp            = Prof.Boiler.dTemp;
-	in.tempInLim        = Prof.Boiler.tempInLim;
-
-	in.hp_stopped       = false;   // проверено выше, в прологе
-	in.comp_on          = is_compressor_on();
-	in.on_boiler        = onBoiler;
-	in.backup_power     = GETBIT(Option.flags, fBackupPower);
-	in.r4way_check      = false;
-	in.r4way_on         = false;
-
-	in.now              = Uptime_s();
-	in.off_boiler       = offBoiler;
-	in.start_compressor = startCompressor;
-	in.fc_start_time    = dFC.get_startTime();
-	in.ticks            = xTaskGetTickCount();
-	in.update_pid_time  = updatePidBoiler;              // у бойлера свой счётчик
-	in.pid_period_ms    = (uint32_t)get_timeBoiler() * 1000;
-	in.delay_boiler_off = Option.delayBoilerOff;
-	in.min_compressor_on= Option.MinCompressorOn;
-
-	in.feed             = FEED;
-#if defined(SUPERBOILER) && defined(PCON)
-	in.feed_limit_temp  = PressToTemp(PCON);   // для предконденсатора - температура конденсации
-#else
-	in.feed_limit_temp  = FEED;
-#endif
-	in.ret_t            = RET;
-	in.tin              = sTemp[TIN].get_Temp();
-	in.tcomp            = sTemp[TCOMP].get_Temp();
-	in.tcomp_max        = sTemp[TCOMP].get_maxTemp();
-#ifdef PCON
-	in.pcon_present     = sADC[PCON].get_present();
-	in.pcon             = sADC[PCON].get_Value();
-	in.pcon_max         = sADC[PCON].get_maxValue();
-#else
-	in.pcon_present     = false;
-	in.pcon             = 0;
-	in.pcon_max         = 0;
-#endif
-	in.power220         = getPower();
-
-	in.fc_target        = dFC.get_target();
-	in.fc_step          = dFC.get_stepFreqBoiler();     // шаг, пределы и мощность
-	in.fc_min           = dFC.get_minFreqBoiler();      // у бойлера отдельные
-	in.fc_max           = dFC.get_maxFreqBoiler();
-	in.fc_max_gen       = dFC.get_maxFreqGen();
-	in.fc_pid_freq_step = dFC.get_PidFreqStep();
-	in.fc_pid_stop      = dFC.get_PidStop();
-	in.fc_power         = dFC.get_power();
-	in.fc_current       = dFC.get_current();
-	in.fc_dt_temp       = dFC.get_dtTempBoiler();
-	in.fc_dt_comp_temp  = dFC.get_dtCompTemp();
-
-	in.rule             = 0;                            // бойлер выбирает по use_pid
-	in.target_is_return = false;
-	in.dt               = 0;
-	in.dTempGen         = 0;
-	in.tempOutLim       = 0;
-	in.pid_target       = Prof.Boiler.tempPID;          // без погодозависимости
-	in.max_backup_power = get_maxBackupPower();
-	in.max_power        = FC_MAX_POWER_BOILER;          // у ГВС пределы ниже
-	in.max_current      = FC_MAX_CURRENT_BOILER;
-	in.dt_con_press     = FC_DT_CON_PRESS;
-	in.start_pid_delay  = FC_START_PID_DELAY;
-
-	ClimateDecideBoiler(in, Prof.Boiler.pid, pidw, out);
-
-	if(DBG_ON(DBG_FRED)) {
-		switch(out.reduce) {
-		case REDUCE_BACKUP_POWER: journal.jprintf("%s %.2f (BACKUP POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, (float)in.power220/1000.0); break;
-		case REDUCE_FEED:         journal.jprintf("%s %.2f (FEED: %.2f)\n",   STR_REDUCED, in.fc_step/100.0, in.feed/100.0); break;
-		case REDUCE_POWER:        journal.jprintf("%s %.2f (POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, (float)in.fc_power/1000.0); break;
-		case REDUCE_CURRENT:      journal.jprintf("%s %.2f (CURRENT: %.2f)\n", STR_REDUCED, in.fc_step/100.0, (float)in.fc_current/100.0); break;
-		case REDUCE_TCOMP:        journal.jprintf("%s %.2f (TCOMP: %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.tcomp/100.0); break;
-		case REDUCE_PCON:         journal.jprintf("%s %.2f (PCON:  %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.pcon/100.0); break;
-		default: break;
-		}
-	}
-	if(out.touch_pid_time) updatePidBoiler = in.ticks;
-	if(out.set_ret) Status.ret = out.ret;
-	if(out.clear_urgent) set_HeatBoilerUrgently(false);
-	if(out.set_target) {
-		if(!out.target_immediate) {
-			if(DBG_ON(DBG_PID)) { journal.jprintf((char*)STR_FREQUENCY, out.target/100.0); }
-		}
-		dFC.set_target(out.target, out.target_immediate, in.fc_min, in.fc_max);
-	}
-	if(out.reset_pid) resetPID();
-	if(out.error != ErrorCatalog::Code::kOK) raise_Error(out.error, __FUNCTION__);
-	return out.comp;
+    ClimateIn in;
+    ClimateOut out;
+    buildClimateInput(in, ClimateConsumer::Dhw);
+    ClimateDecideBoiler(in, Prof.Boiler.pid, pidw, out);
+    return applyClimateOutput(in, out, ClimateConsumer::Dhw, __FUNCTION__);
 }
 
+// Принимает настройки режима и читает наружную температуру.
+// Возвращает цель подачи ПИД с прежними погодными ограничениями, профиль не меняет.
 int16_t HeatPump::CalcTargetPID(type_settingHP &settings)
 {
-    int16_t  targetRealPID;				 // Цель подачи
-	if(GETBIT(settings.flags, fWeather)) { // включена погодозависимость
-		targetRealPID = settings.tempPID + (settings.kWeatherPID * (TEMP_WEATHER - sTemp[TOUT].get_Temp()) / 1000); // включена погодозависимость, коэффициент в ТЫСЯЧНЫХ результат в сотых градуса, определяем цель
-		if(targetRealPID > settings.tempInLim - 50) targetRealPID = settings.tempInLim - 50;  // ограничение целевой подачи = максимальная подача - 0.5 градуса
-		if(targetRealPID < MIN_WEATHER) targetRealPID = MIN_WEATHER;
-		if(targetRealPID > MAX_WEATHER) targetRealPID = MAX_WEATHER;
-	} else targetRealPID = settings.tempPID; // отключена погодозависмость
-	return targetRealPID;
+    return ClimatePidTarget(settings, GETBIT(settings.flags, fWeather), sTemp[TOUT].get_Temp(),
+                            TEMP_WEATHER, MIN_WEATHER, MAX_WEATHER);
 }
 
 // ---------------------------------------------------------------------------
 // Итерация по управлению НАГРЕВ  пола
 // выдает что надо делать компрессору, но ничем не управляет для старт-стопа для инвертора меняет обороты
+// Рассчитывает команду компрессора отопления по текущим настройкам и общему снимку.
+// Аргументов нет; возвращает MODE_COMP, применяет прежние побочные действия и защиты.
 MODE_COMP HeatPump::UpdateHeat()
 {
-	// Решение принимает ClimateDecideHeat по структуре входа, здесь только
-	// сбор входа и исполнение решения. Так аварийные ветки стали проверяемы
-	// на ПК: на живом ТН их либо не воспроизвести, либо опасно.
-	ClimateIn  in;
-	ClimateOut out;
-
-	in.hp_stopped       = get_State() == pOFF_HP || get_State() == pSTOPING_HP;
-	in.comp_on          = is_compressor_on();
-	in.on_boiler        = onBoiler;
-	in.backup_power     = GETBIT(Option.flags, fBackupPower);
-#ifdef R4WAY
-	in.r4way_check      = true;
-	in.r4way_on         = dRelay[R4WAY].get_Relay();
-#else
-	in.r4way_check      = false;
-	in.r4way_on         = false;
-#endif
-	in.now              = Uptime_s();
-	in.off_boiler       = offBoiler;
-	in.start_compressor = startCompressor;
-	in.fc_start_time    = dFC.get_startTime();
-	in.ticks            = xTaskGetTickCount();
-	in.update_pid_time  = updatePidTime;
-	in.pid_period_ms    = (uint32_t)get_timeHeat() * 1000;
-	in.delay_boiler_off = Option.delayBoilerOff;
-	in.min_compressor_on= Option.MinCompressorOn;
-
-	in.feed             = FEED;
-	in.ret_t            = RET;
-	in.tin              = sTemp[TIN].get_Temp();
-	in.tcomp            = sTemp[TCOMP].get_Temp();
-	in.tcomp_max        = sTemp[TCOMP].get_maxTemp();
-#ifdef PCON
-	in.pcon_present     = sADC[PCON].get_present();
-	in.pcon             = sADC[PCON].get_Value();
-	in.pcon_max         = sADC[PCON].get_maxValue();
-#else
-	in.pcon_present     = false;
-	in.pcon             = 0;
-	in.pcon_max         = 0;
-#endif
-	in.power220         = getPower();
-
-	in.fc_target        = dFC.get_target();
-	in.fc_step          = dFC.get_stepFreq();
-	in.fc_min           = dFC.get_minFreq();
-	in.fc_max           = dFC.get_maxFreq();
-	in.fc_max_gen       = dFC.get_maxFreqGen();
-	in.fc_pid_freq_step = dFC.get_PidFreqStep();
-	in.fc_pid_stop      = dFC.get_PidStop();
-	in.fc_power         = dFC.get_power();
-	in.fc_current       = dFC.get_current();
-	in.fc_dt_temp       = dFC.get_dtTemp();
-	in.fc_dt_comp_temp  = dFC.get_dtCompTemp();
-
-	in.rule             = Prof.Heat.Rule;
-	in.target_is_return = GETBIT(Prof.Heat.flags, fTarget);
-	in.target           = get_targetTempHeat();
-	in.dt               = Prof.Heat.dt;
-	in.dTemp            = Prof.Heat.dTemp;
-	in.dTempGen         = Prof.Heat.dTempGen;
-	in.tempInLim        = Prof.Heat.tempInLim;
-	in.tempOutLim       = Prof.Heat.tempOutLim;
-	in.pid_target       = CalcTargetPID(Prof.Heat);
-	in.max_backup_power = get_maxBackupPower();
-	in.max_power        = FC_MAX_POWER;
-	in.max_current      = FC_MAX_CURRENT;
-	in.dt_con_press     = FC_DT_CON_PRESS;
-	in.start_pid_delay  = FC_START_PID_DELAY;
-
-	ClimateDecideHeat(in, Prof.Heat.pid, pidw, out);
-
-	if(DBG_ON(DBG_FRED)) {
-		switch(out.reduce) {
-		case REDUCE_BACKUP_POWER: journal.jprintf("%s %.2f (BACKUP POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, (float)in.power220/1000.0); break;
-		case REDUCE_FEED:         journal.jprintf("%s %.2f (FEED: %.2f)\n",   STR_REDUCED, in.fc_step/100.0, in.feed/100.0); break;
-		case REDUCE_POWER:        journal.jprintf("%s %.2f (POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, in.fc_power/1000.0); break;
-		case REDUCE_CURRENT:      journal.jprintf("%s %.2f (CURRENT: %.2f)\n", STR_REDUCED, in.fc_step/100.0, in.fc_current/100.0); break;
-		case REDUCE_TCOMP:        journal.jprintf("%s %.2f (TCOMP: %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.tcomp/100.0); break;
-		case REDUCE_PCON:         journal.jprintf("%s %.2f (PCON:  %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.pcon/100.0); break;
-		default: break;
-		}
-	}
-	if(out.touch_pid_time) updatePidTime = in.ticks;
-	if(out.set_ret) Status.ret = out.ret;
-	if(out.set_target) {
-		if(!out.target_immediate) {
-			if(DBG_ON(DBG_PID)) { journal.jprintf((char*)STR_FREQUENCY, out.target/100.0); }
-		}
-		dFC.set_target(out.target, out.target_immediate, in.fc_min, in.fc_max);
-	}
-	if(out.reset_pid) resetPID();
-	if(out.error != ErrorCatalog::Code::kOK) raise_Error(out.error, __FUNCTION__);
-	return out.comp;
+    ClimateIn in;
+    ClimateOut out;
+    buildClimateInput(in, ClimateConsumer::Heating);
+    ClimateDecideHeat(in, Prof.Heat.pid, pidw, out);
+    return applyClimateOutput(in, out, ClimateConsumer::Heating, __FUNCTION__);
 }
 
 // ---------------------------------------------------------------------------
 // Итерация по управлению ОХЛАЖДЕНИЕ
 // выдает что надо делать компрессору, но ничем не управляет
+// Рассчитывает команду компрессора охлаждения по текущим настройкам и общему снимку.
+// Аргументов нет; возвращает MODE_COMP, применяет прежние побочные действия и защиты.
 MODE_COMP HeatPump::UpdateCool()
 {
-	// Решение принимает ClimateDecideCool, здесь только сбор входа и
-	// исполнение. Отличия охлаждения от отопления перечислены там же.
-	ClimateIn  in;
-	ClimateOut out;
-
-	in.hp_stopped       = get_State() == pOFF_HP || get_State() == pSTOPING_HP;
-	in.comp_on          = is_compressor_on();
-	in.on_boiler        = onBoiler;
-	in.backup_power     = GETBIT(Option.flags, fBackupPower);
-	in.r4way_check      = false;   // в исходнике проверка 4-ходового закомментирована
-	in.r4way_on         = false;
-
-	in.now              = Uptime_s();
-	in.off_boiler       = offBoiler;
-	in.start_compressor = startCompressor;
-	in.fc_start_time    = dFC.get_startTime();
-	in.ticks            = xTaskGetTickCount();
-	in.update_pid_time  = updatePidTime;
-	// ВНИМАНИЕ: именно get_timeHeat, а не get_timeCool. Так было в исходнике,
-	// и поведение сохранено. Похоже на недосмотр: период итераций ПИД в
-	// охлаждении берётся из профиля ОТОПЛЕНИЯ, хотя Prof.Cool.pid_time
-	// настраивается из веб-морды и на коэффициенты ПИД влияет. get_timeCool
-	// при этом не вызывается нигде.
-	in.pid_period_ms    = (uint32_t)get_timeHeat() * 1000;
-	in.delay_boiler_off = Option.delayBoilerOff;
-	in.min_compressor_on= Option.MinCompressorOn;   // охлаждением не используется
-
-	in.feed             = FEED;
-	in.ret_t            = RET;
-	in.tin              = sTemp[TIN].get_Temp();
-	in.tcomp            = sTemp[TCOMP].get_Temp();
-	in.tcomp_max        = sTemp[TCOMP].get_maxTemp();
-#ifdef PCON
-	in.pcon_present     = sADC[PCON].get_present();
-	in.pcon             = sADC[PCON].get_Value();
-	in.pcon_max         = sADC[PCON].get_maxValue();
-#else
-	in.pcon_present     = false;
-	in.pcon             = 0;
-	in.pcon_max         = 0;
-#endif
-	in.power220         = getPower();
-
-	in.fc_target        = dFC.get_target();
-	in.fc_step          = dFC.get_stepFreq();
-	in.fc_min           = dFC.get_minFreqCool();
-	in.fc_max           = dFC.get_maxFreqCool();
-	in.fc_max_gen       = dFC.get_maxFreqGen();
-	in.fc_pid_freq_step = dFC.get_PidFreqStep();
-	in.fc_pid_stop      = dFC.get_PidStop();
-	in.fc_power         = dFC.get_power();
-	in.fc_current       = dFC.get_current();
-	in.fc_dt_temp       = dFC.get_dtTemp();
-	in.fc_dt_comp_temp  = dFC.get_dtCompTemp();
-
-	in.rule             = Prof.Cool.Rule;
-	in.target_is_return = GETBIT(Prof.Cool.flags, fTarget);
-	in.target           = get_targetTempCool();
-	in.dt               = Prof.Cool.dt;
-	in.dTemp            = Prof.Cool.dTemp;
-	in.dTempGen         = Prof.Cool.dTempGen;       // охлаждением не используется
-	in.tempInLim        = Prof.Cool.tempInLim;
-	in.tempOutLim       = Prof.Cool.tempOutLim;
-	in.pid_target       = CalcTargetPID(Prof.Cool);
-	in.max_backup_power = get_maxBackupPower();
-	in.max_power        = FC_MAX_POWER;
-	in.max_current      = FC_MAX_CURRENT;
-	in.dt_con_press     = FC_DT_CON_PRESS;
-	in.start_pid_delay  = FC_START_PID_DELAY;
-
-	ClimateDecideCool(in, Prof.Cool.pid, pidw, out);
-
-	if(DBG_ON(DBG_FRED)) {
-		switch(out.reduce) {
-		case REDUCE_BACKUP_POWER: journal.jprintf("%s %.2f (BACKUP POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, (float)in.power220/1000.0); break;
-		case REDUCE_FEED:         journal.jprintf("%s %.2f (FEED: %.2f)\n",   STR_REDUCED, in.fc_step/100.0, in.feed/100.0); break;
-		case REDUCE_POWER:        journal.jprintf("%s %.2f (POWER: %.3f kW)\n", STR_REDUCED, in.fc_step/100.0, in.fc_power/1000.0); break;
-		case REDUCE_CURRENT:      journal.jprintf("%s %.2f (CURRENT: %.2f)\n", STR_REDUCED, in.fc_step/100.0, in.fc_current/100.0); break;
-		case REDUCE_TCOMP:        journal.jprintf("%s %.2f (TCOMP: %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.tcomp/100.0); break;
-		case REDUCE_PCON:         journal.jprintf("%s %.2f (PCON:  %.2f)\n",  STR_REDUCED, in.fc_step/100.0, in.pcon/100.0); break;
-		default: break;
-		}
-	}
-	if(out.touch_pid_time) updatePidTime = in.ticks;
-	if(out.set_ret) Status.ret = out.ret;
-	if(out.set_target) {
-		if(!out.target_immediate) {
-			if(DBG_ON(DBG_PID)) { journal.jprintf((char*)STR_FREQUENCY, out.target/100.0); }
-		}
-		dFC.set_target(out.target, out.target_immediate, in.fc_min, in.fc_max);
-	}
-	if(out.reset_pid) resetPID();
-	if(out.error != ErrorCatalog::Code::kOK) raise_Error(out.error, __FUNCTION__);
-	return out.comp;
+    ClimateIn in;
+    ClimateOut out;
+    buildClimateInput(in, ClimateConsumer::Cooling);
+    ClimateDecideCool(in, Prof.Cool.pid, pidw, out);
+    return applyClimateOutput(in, out, ClimateConsumer::Cooling, __FUNCTION__);
 }
 
 // ---- UPDATE ----
@@ -1831,7 +1576,8 @@ void HeatPump::vUpdate()
 	defrost();                                                          // Разморозка только для воздушных ТН
 #endif
 
-	Status.modWork = EvaluateWorkMode();                                         // определяем что делаем
+	Status.modWork = EvaluateWorkMode();                         // Определяем следующий режим.
+    serviceHeatingSafety();                                     // Пересчитываем котёл до команд переключения.
 	if(DBG_ON(DBG_DUMP)) { save_DumpJournal(true); }                          // Вывод строки состояния
 	if(activeError.code) return;
 	//  реализуем требуемый режим
@@ -1860,15 +1606,11 @@ void HeatPump::vUpdate()
 	}
 }
 
-// Получить информацию что надо делать сейчас (на данной итерации)
-// Управляет дополнительным нагревателем бойлера, на выходе что будет делать ТН
+// Без аргументов выбирает запрос ГВС или дома с сохранением приоритета и ожидания циркуляции.
+// Возвращает режим ТН; обновляет точки выхода и применяет прежние команды нагревателей.
 MODE_HP HeatPump::EvaluateWorkMode()
 {
 	MODE_HP ret = pOFF;
-	if(dischargeActive && Status.ret != pBdis) {
-		dischargeActive = false;
-		journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла завершён: изменился режим работы");
-	}
 	Status.prev = Status.ret;
 	Status.ret = pNone;           // не определено
 
@@ -1890,119 +1632,89 @@ MODE_HP HeatPump::EvaluateWorkMode()
 		break;
 	}
 
-	if(DBG_ON(DBG_MODW)) { journal.jprintf(" EvaluateWorkMode-Boiler: %s(%s), ret=%X, onBoiler=%d, flagRBOILER=%d\n", Ret_Text(Status.ret), Ret_Text(Status.prev), ret, onBoiler, flagRBOILER); }
-	if(((get_modeHouse() == pOFF) && (ret == pOFF)) || activeError.code) return ret; // режим ДОМА выключен (т.е. запрещено отопление или охлаждение дома) И бойлер надо выключить, то выходим с сигналом pOFF (переводим ТН в паузу)
-	if((ret & pBOILER)) return ret; // работает бойлер больше ничего анализировать не надо выход
+    if(ret & pBOILER) heatNextMode = ret; // Приоритет уже выбран: старый путь больше не разрешает котёл.
+	// Проверяем результат текущего цикла до всех ранних выходов.
+	if(dischargeActive && Status.ret != pBdis)
+		finishBoilerDischarge(BoilerDischargeResult::Completed, "изменился режим работы");
 
-	// 3. Отопление/охлаждение
-	switch((int) get_modeHouse())   // проверка отопления
-	{
-	case pOFF:
-		ret = pOFF;
-		break;
-	case pHEAT:
-		switch((int) UpdateHeat()) {
-		case pCOMP_OFF:
-			ret = pOFF;
-			break;
-		case pCOMP_ON:
-			ret = pHEAT;
-			break;
-		case pCOMP_NONE:
-			if(is_compressor_on()) {
-				ret = pHEAT;
-				if(!onBoiler) ret += pCONTINUE;
-			}
-			break;
-		}
-		break;
-	case pCOOL:
-		switch((int) UpdateCool()) {
-		case pCOMP_OFF:
-			ret = pOFF;
-			break;
-		case pCOMP_ON:
-			ret = pCOOL;
-			break;
-		case pCOMP_NONE:
-			if(is_compressor_on()) {
-				ret = pCOOL;
-				if(!onBoiler) ret += pCONTINUE;
-			}
-			break;
-		}
-		break;
+    if(deferBoilerForCirculation((ret & pBOILER) && !onBoiler)) {
+        // Пока отопительная ветвь отводит тепло котла, обслуживать её обычным
+        // регулятором ТН. Новый пуск компрессора ради отопления не создаём.
+        if(!is_compressor_on() || get_modeHouse() != pHEAT) { heatNextMode = pOFF; return pOFF; }
+        ret = pOFF; // пройти ниже в UpdateHeat, не переводить клапан раньше срока
+    }
+	if(DBG_ON(DBG_MODW)) { journal.jprintf(" EvaluateWorkMode-Boiler: %s(%s), ret=%X, onBoiler=%d, flagRBOILER=%d\n", Ret_Text(Status.ret), Ret_Text(Status.prev), ret, onBoiler, flagRBOILER); }
+	if(((get_modeHouse() == pOFF) && (ret == pOFF)) || activeError.code || (ret & pBOILER)) {
+		revokeHeating(); // Ранний выход не оставляет старый нагрев до следующего configHP.
+        heatNextMode = ret;
+		return ret;
 	}
-#ifdef RHEAT  // Дополнительный ТЭН для нагрева отопления
-if(!GETBIT(Option.flags,fBackupPower)){ // Нет питания от резервного источника
-	if (GETBIT(Option.flags,fAddHeat))
-	{
-		const uint8_t s = GETBIT(Option.flags,fTypeRHEAT) ? TOUT : TIN;   // бивалент - по улице, резерв - по дому
-		uint8_t act = ClimateAddHeatStep(dRelay[RHEAT].get_Relay(), sTemp[s].get_Temp(), Option.tempRHEAT, HYSTERESIS_RHEAD,
-		                                 ret != pOFF, dRelay[PUMP_OUT].get_Relay());
-		if(act != RELAY_KEEP) {
-			journal.jprintf(" %s=%.2f, add heatting %s . . .\n", sTemp[s].get_name(), sTemp[s].get_Temp()/100.0, act == RELAY_ON ? "on" : "off");
-			if(act == RELAY_ON) dRelay[RHEAT].set_ON(); else dRelay[RHEAT].set_OFF();
-		}
-	}
-}	
-else if(dRelay[RHEAT].get_Relay()) dRelay[RHEAT].set_OFF();// есть питание от резервного источника - запрет использования электрокотла, если надо выключаем
-#endif
+
+    // Одинаковое преобразование решения дома; запрос ГВС уже обработан выше.
+    const MODE_HP house = (MODE_HP)get_modeHouse();
+    switch((int)house) {
+    case pOFF:
+        ret = pOFF;
+        break;
+    case pHEAT:
+    case pCOOL:
+        switch((int)(house == pHEAT ? UpdateHeat() : UpdateCool())) {
+        case pCOMP_OFF:
+            ret = pOFF;
+            break;
+        case pCOMP_ON:
+            ret = house;
+            break;
+        case pCOMP_NONE:
+            if(is_compressor_on()) {
+                ret = house;
+                if(!onBoiler) ret += pCONTINUE;
+            }
+            break;
+        }
+        break;
+    }
+    heatNextMode = ret;
 	if(DBG_ON(DBG_MODW)) { journal.jprintf(" EvaluateWorkMode: %s, ret=%X\n", Ret_Text(Status.ret), ret); }
 	return ret;
 }
 
-// Конфигурация 4-х, 3-х ходового крана и включение насосов, ТЭН бойлера, ТЭН отопления
-// В зависимости от входного параметра конфигурирует краны, выход true - разрешен запуск компрессора
+// Принимает выбранный режим conf, применяет клапаны, насосы и стартовую частоту.
+// Возвращает прежний допуск пуска; сохраняет порядок команд, ожидания и отзыв нагревателей.
 boolean HeatPump::configHP(MODE_HP conf)
 {
+	if((conf & ~pCONTINUE) != pHEAT) revokeHeating(); // До насосных/клапанных задержек.
 	if((conf & pBOILER) && boilerHeatBlocked()) return false;
 	if(conf == pOFF) { // ЭТО может быть пауза! Выключить - установить положение как при включении ( перевод 4-х ходового производится после отключения компрессора (см compressorOFF()))
 		#ifdef RBOILER
 			if((GETBIT(Prof.Boiler.flags,fTurboBoiler))&&(dRelay[RBOILER].get_present())) dRelay[RBOILER].set_OFF();  // Выключить ТЭН бойлера в режиме турбо (догрев не работает)
 		#endif
-		#ifdef RHEAT
 			if(dRelay[RHEAT].get_present()) dRelay[RHEAT].set_OFF();     // Выключить ТЭН отопления
-		#endif
 		PUMPS_OFF;
-	} else if((conf & pHEAT)) {    // Отопление
-		if(Switch_R4WAY(false)) return false; 							  // 4-х ходовой на нагрев
-		if(is_compressor_on()) {                                          // Компрессор работает, переключаемся на ходу 
-			switchBoiler(false);                                          // выключить бойлер 
-		} else {
-			PUMPS_ON;                                                     // включить насосы
-			dFC.set_target(dFC.get_startFreq(),true,dFC.get_minFreq(),dFC.get_maxFreq());  // установить стартовую частоту если компрессор выключен
-		}
-		#ifdef RBOILER
-		 	 if((GETBIT(Prof.Boiler.flags,fTurboBoiler))&&(dRelay[RBOILER].get_present())) dRelay[RBOILER].set_OFF(); // Выключить ТЭН бойлера (режим форсированного нагрева)
-		#endif
-		#ifdef RHEAT
-		#endif
-	} else if((conf & pCOOL)) {  // Охлаждение
-		if(Switch_R4WAY(true)) return false; 							   // 4-х ходовой на охлаждение
-		if(is_compressor_on()) {                                           // Компрессор работает, переключаемся на ходу   
-			switchBoiler(false);                                           // выключить бойлер
-		} else {
-			PUMPS_ON;                                                     // включить насосы
-			dFC.set_target(dFC.get_startFreq(),true,dFC.get_minFreqCool(),dFC.get_maxFreqCool());   // установить стартовую частоту
-		}
-		#ifdef RBOILER
-			if((GETBIT(Prof.Boiler.flags,fTurboBoiler)) && (dRelay[RBOILER].get_present())) dRelay[RBOILER].set_OFF(); // Выключить ТЭН бойлера (режим форсированного нагрева)
-		#endif
-		#ifdef RHEAT
-		  	  if (dRelay[RHEAT].get_present()) dRelay[RHEAT].set_OFF();     // Выключить ТЭН отопления
-		#endif
+    } else if(conf & (pHEAT | pCOOL)) {
+        const bool cooling = !(conf & pHEAT); // Прежний приоритет отопления при нескольких битах.
+        if(Switch_R4WAY(cooling)) return false;
+        if(is_compressor_on()) {
+            switchBoiler(false);
+        } else {
+            PUMPS_ON;
+            dFC.set_target(dFC.get_startFreq(), true,
+                           cooling ? dFC.get_minFreqCool() : dFC.get_minFreq(),
+                           cooling ? dFC.get_maxFreqCool() : dFC.get_maxFreq());
+        }
+#ifdef RBOILER
+        if(GETBIT(Prof.Boiler.flags, fTurboBoiler) && dRelay[RBOILER].get_present()) dRelay[RBOILER].set_OFF();
+#endif
+        if(cooling && dRelay[RHEAT].get_present()) dRelay[RHEAT].set_OFF();
 	} else if((conf & pBOILER)) {  // Бойлер
 		if(Switch_R4WAY(false)) return false; 	 					   // 4-х ходовой на нагрев
 		if(is_compressor_on()) {                                       // Компрессор работает, переключаемся на ходу
-			switchBoiler(true);                                        // включить бойлер
+			if(!switchBoiler(true)) return false;                      // перевод может быть отменён новым STOP
 		} else {
 			PUMPS_ON;           // включить насосы
 			if(Status.ret < pBp5) dFC.set_target(dFC.get_startFreqBoiler(),true,dFC.get_minFreqBoiler(),dFC.get_maxFreqBoiler()); // установить стартовую частоту
 		}
-		#ifdef RHEAT
 			if (dRelay[RHEAT].get_present()) dRelay[RHEAT].set_OFF();     // Выключить ТЭН отопления
-		#endif
 	} else if((conf & pDEFROST)) {  // Разморозка
 		// to do...
 	} else { // ?
@@ -2196,6 +1908,41 @@ bool HeatPump::prepareEEVForStart()
 }
 #endif
 
+// Проверяет все разрешённые каналы ТН; starting разрешает повтор после пусковой задержки.
+// Возвращает допуск пуска, регистрирует прежнюю kFLOW_LOW; рабочий путь не ждёт и проверяет все каналы.
+// Диагностика использует тот же результат; незавершённый или старый расчёт также запрещает работу.
+bool HeatPump::checkCompressorFlows(bool starting)
+{
+    bool allowed = true;
+#ifdef FLOW_CONTROL
+    const uint32_t maxAge = BASE_TIME_READ * 1000UL + 2 * TIME_READ_SENSOR;
+    for(uint8_t i = 0; i < FNUMBER; ++i) {
+        CircuitFlow flow = CircuitReadFlow(sFrequency[i]);
+        CircuitFlowIssue issue = flow.issue(GetTickCount(), maxAge);
+        if(issue == CircuitFlowIssue::None) continue;
+        if(starting) {
+            if(!waitWhileStarting(TIME_READ_SENSOR)) return false;
+            flow = CircuitReadFlow(sFrequency[i]);
+            flow.enabled = true; // Прежняя повторная проверка не перечитывала разрешение канала.
+            issue = flow.issue(GetTickCount(), maxAge);
+            if(issue == CircuitFlowIssue::None) continue;
+        }
+        if(issue != CircuitFlowIssue::Low)
+            journal.jprintf("%s flow unavailable: %s\n", sFrequency[i].get_name(), issue == CircuitFlowIssue::Missing ? "not calculated" : "stale");
+        else if(starting) journal.jprintf(" Flow %s: %.3d\n", sFrequency[i].get_name(), flow.value);
+        else journal.jprintf("%s low flow: %.3f\n", (char*)sFrequency[i].get_name(), (float)flow.value / 1000);
+        raise_Error(ErrorCatalog::Code::kFLOW_LOW, sFrequency[i].get_name());
+        if(starting) return false;
+        allowed = false;
+    }
+#else
+    (void)starting;
+#endif
+    return allowed;
+}
+
+// Пускает компрессор в уже выбранном режиме; аргументов нет.
+// Проверяет подготовку и защиты, возвращаемого значения нет; отмена прерывает ожидания.
 void HeatPump::compressorON()
 {
 	if(startCancelled() || is_compressor_on() || check_compressor_pause()) return;
@@ -2234,22 +1981,13 @@ void HeatPump::compressorON()
 		journal.jprintf_time("Pause %d s before start compressor\n", Option.delayOnPump);
 		uint16_t d = Option.delayOnPump;
 #ifdef FLOW_CONTROL
-		if(Option.delayOnPump < BASE_TIME_READ + TIME_READ_SENSOR/1000 + 1) d = BASE_TIME_READ + TIME_READ_SENSOR/1000 + 1;
+		d = CircuitPreparationSeconds(Option.delayOnPump, true, BASE_TIME_READ, TIME_READ_SENSOR);
 #endif
-		if(!waitWhileStarting(uint32_t(d) * 1000)) return;
+        // Уже выполненная подготовка того же пути не повторяется; геоконтур
+        // считается отдельно, если его насос включён позже выходного.
+        if(!waitWhileStarting(compressorPreparationRemaining(uint32_t(d) * 1000))) return;
 
-#ifdef FLOW_CONTROL      // если надо проверяем потоки (защита от отказа насосов) MIN_FLOW
-		for(uint8_t i = 0; i < FNUMBER; i++) {   // Проверка потока по каждому датчику
-			 if(sFrequency[i].get_checkFlow() && sFrequency[i].get_Value() < sFrequency[i].get_minValue()) {  // Поток меньше минимального
-				if(!waitWhileStarting(TIME_READ_SENSOR)) return;
-				if(sFrequency[i].get_Value() < sFrequency[i].get_minValue()) {  // Поток меньше минимального
-					journal.jprintf(" Flow %s: %.3d\n", sFrequency[i].get_name(), sFrequency[i].get_Value());
-					raise_Error(ErrorCatalog::Code::kFLOW_LOW, sFrequency[i].get_name());
-					return;
-				}
-			}
-		}	
-#endif
+        if(!checkCompressorFlows(true)) return;
 #ifdef SEVA  //Если определен лепестковый датчик протока - это переливная схема ТН - надо контролировать проток при работе
 		if(dRelay[RPUMPI].get_Relay())                                                                                             // Только если включен насос геоконтура  (PUMP_IN)
 			if (sInput[SEVA].get_Input()==SEVA_OFF) {raise_Error(ErrorCatalog::Code::kFLOW_LOW, "SEVA"); return;}                              // Выход по ошибке отсутствия протока
@@ -2277,13 +2015,15 @@ void HeatPump::compressorON()
 		irqRestore(irq);
 		if(!mayStart) return;
 		COMPRESSOR_ON;
-		journal.event(Journal::Stamp::Time, "COMP", "ON", "Подана команда пуска компрессора");
 		compressorStartInFlight = false;
 		if(activeError.code || (boilerStart && boilerHeatBlocked())) {
 			stopForError();
 			return;
 		}
 		if(dFC.get_err()) return;
+		if(is_compressor_on())
+			journal.event(Journal::Stamp::Time, "COMP", "ON", "Подана команда пуска компрессора");
+
 	} else { // if (get_errcode()==OK)
 		journal.jprintf(" EEV not set before start compressor!\n");
 		raise_Error(ErrorCatalog::Code::kCOMP_START_BLOCKED, "EEV", {},
@@ -2325,9 +2065,11 @@ void HeatPump::compressorON()
 #endif
 }
 
-// попытка выключить компрессор  с учетом всех защит
+// Без аргументов снимает допуск котла и подаёт команду останова компрессора.
+// Завершает сброс тепла ГВС и выключает насосы с учётом выбега.
 void HeatPump::compressorOFF()
 {
+	revokeHeating(); // Включая прямые остановы при смене режима/разморозке, до задержек.
 #ifdef EEV_DEF
 	lastEEV = dEEV.get_EEV();                                             // Запомнить последнюю позицию ЭРВ
 	dEEV.Pause();                                                       // Поставить на паузу задачу Обновления ЭРВ
@@ -2339,7 +2081,7 @@ void HeatPump::compressorOFF()
 		COMPRESSOR_OFF;                                             // Компрессор выключить
 		journal.event(Journal::Stamp::Time, "COMP", "OFF", "Подана команда останова компрессора");
 	}
-	stopBoilerDischarge("останов компрессора");
+	finishBoilerDischarge(BoilerDischargeResult::Interrupted, "останов компрессора");
 
 	PUMPS_OFF;                                                          // выключить насосы + задержка
 
@@ -2358,11 +2100,12 @@ void HeatPump::compressorOFF()
 }
 
 // Закрывает интервал сброса тепла, если он ещё открыт.
-void HeatPump::stopBoilerDischarge(const char *reason)
+void HeatPump::finishBoilerDischarge(BoilerDischargeResult result, const char *reason)
 {
 	if(!dischargeActive) return;
 	dischargeActive = false;
-	journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "Сброс тепла прерван: %s", reason);
+	journal.event(Journal::Stamp::Time, "BOILER", "DISCHARGE", "%s: %s",
+	              result == BoilerDischargeResult::Completed ? "Сброс тепла завершён" : "Сброс тепла прерван", reason);
 }
 
 // ---- РАЗМОРОЗКА ВОЗДУШНИКА ----
@@ -2432,9 +2175,9 @@ void HeatPump::defrost()
 			     }
 		    }
 	    else  {
-	    	raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);
-	    	journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: ошибка конфигурации");
-	    	return;
+			raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);
+			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: ошибка конфигурации");
+			return;
 	    }           // ХА ХА  Работаем на охлаждение но при этом требуется разморозка - Это косяк Карл, но до сюда не доедит
 	  	
 	  }

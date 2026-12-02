@@ -192,6 +192,38 @@ int8_t sensorTemp::Read(bool *freshLocal)
 	return (err = OK);                                        // Новый цикл новые ошибки!! СБРОС ОШИБКИ
 }
 
+// Принимает принятие/результат чтения и формирует строгую температуру контура.
+// Возвращает значение, качество и возраст IP; прежние get_Temp и защиту ГВС не меняет.
+CircuitTemperature sensorTemp::circuitTemperature(bool accepted, bool readOK)
+{
+    bool simulated = testMode != NORMAL;
+#ifdef DEMO
+    simulated = true;
+#endif
+    SensorPickIn in = {};
+    in.has_wire = get_fAddress();
+    in.wire = Temp;
+#ifdef SENSOR_IP
+    if(devIP) {
+        in.linked = devIP->get_fUse() && devIP->get_link() > -1;
+        in.got = devIP->get_got();
+        in.fresh = devIP->get_update() <= UPDATE_IP;
+        in.avg = devIP->get_fRule();
+        in.ip = devIP->get_Temp();
+    }
+#endif
+    CircuitTemperature t = CircuitPick(in, get_present(), accepted || (simulated && readOK), simulated);
+    // IP может быть пригоден при ошибке провода; диапазон проверяем у выбранного
+    // значения независимо от того, как старый код регистрирует ошибки провода.
+    t.valid = t.valid && t.value >= minTemp && t.value <= maxTemp && t.value != STARTTEMP;
+    t.ever = t.valid;
+#ifdef SENSOR_IP
+    if(devIP && (t.source == CS_IP || t.source == CS_AVERAGE || t.source == CS_HELD))
+        t.sourceAgeSeconds = devIP->get_update();
+#endif
+    return t;
+}
+
 // установить значение систематической ошибки датчика диапазон +-MAX_TEMP_ERR не более
 int8_t sensorTemp::set_errTemp(int16_t t)     
 {

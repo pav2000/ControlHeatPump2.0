@@ -32,8 +32,8 @@
  * и складывается в структуру выхода, поэтому его можно прогнать на ПК обычным g++.
  *
  * ЧЕГО ЗДЕСЬ НЕТ. Модуль только считает, что следует сделать: не трогает реле, не пишет в
- * инвертор, не заводит ошибку и не пишет в журнал. Исполняет вызывающий - HeatPump::UpdateHeat
- * и UpdateCool (около двух десятков строк). Полей много, потому что решение зависит от сорока
+ * инвертор, не заводит ошибку и не пишет в журнал. Общее исполнение —
+ * HeatPump::applyClimateOutput, вызываемое обёртками трёх режимов. Полей много, потому что решение зависит от сорока
  * величин: здесь они перечислены поимённо.
  *
  * ЕДИНИЦЫ. Температуры - сотые градуса, частоты - сотые герца, мощность - ватты, ток - сотые
@@ -111,10 +111,6 @@ struct ClimateIn {
 	// ---- только для бойлера ----
 	bool     use_pid;            // инвертор есть И включён ПИД бойлера
 	int16_t  tboiler;            // температура бойлера
-	int16_t  feed_limit_temp;    // величина, сравниваемая с пределом подачи в ветви
-	                             // ПИД: обычно подача, при SUPERBOILER - температура
-	                             // конденсации. Выбор делает вызывающий, чтобы
-	                             // #ifdef не попал в расчёт
 	bool     turbo;              // турбо-режим бойлера
 	bool     add_heating;        // включён догрев ТЭНом
 	bool     heater_allowed;     // ТЭН бойлера разрешён (не на генераторе)
@@ -295,6 +291,53 @@ uint8_t HouseModeNext(uint8_t mode, bool only_heat);
 // и веб двигали не ту температуру, по которой идёт регулирование.
 bool TargetIsTemp1(uint8_t rule, bool target_flag_return);
 
+// Проверяет час по включённым границам start/end, включая переход через полночь.
+// Возвращает принадлежность интервалу; start == end означает один час, без побочных действий.
+inline bool ClimateHourInRange(uint8_t hour, uint8_t start, uint8_t end) {
+    return end >= start ? hour >= start && hour <= end : hour >= start || hour <= end;
+}
+
+// Принимает профиль бака и час единого календарного среза.
+// Возвращает цель ГВС с часовой поправкой, не меняет профиль.
+template<class B> int16_t ClimateDhwTarget(const B &s, uint8_t hour) {
+    return s.TempTarget + (s.add_delta_temp && ClimateHourInRange(hour, s.add_delta_hour, s.add_delta_end_hour)
+                          ? s.add_delta_temp : 0);
+}
+
+// Принимает профиль дома, признаки цели/охлаждения, час, улицу и поправку расписания.
+// Возвращает цель с прежними порядком сложения, усечениями int16_t и погодным ограничением.
+template<class H> int16_t ClimateHouseTarget(const H &s, bool targetReturn, bool cooling,
+                                            uint8_t hour, int16_t outdoor, int16_t schedule) {
+    int16_t target = TargetIsTemp1(s.Rule, targetReturn) ? s.Temp1 : s.Temp2;
+    if(!cooling) {
+        if(s.add_delta_temp && ClimateHourInRange(hour, s.add_delta_hour, s.add_delta_end_hour))
+            target += s.add_delta_temp;
+        if(s.kWeatherTarget != 0) {
+            int32_t delta = s.kWeatherTarget * (s.WeatherBase * 100 - outdoor) / 1000;
+            int32_t range = s.WeatherTargetRange * 10;
+            if(delta > range) delta = range;
+            else if(delta < -range) delta = -range;
+            target += delta;
+        }
+    }
+    target += schedule;
+    return target;
+}
+
+// Принимает профиль подачи, погодный флаг, улицу и константы конфигурации.
+// Возвращает прежнюю цель ПИД, включая порядок ограничений и усечение до int16_t.
+template<class H> int16_t ClimatePidTarget(const H &s, bool weather, int16_t outdoor,
+                                          int16_t base, int16_t minimum, int16_t maximum) {
+    int16_t target;
+    if(weather) {
+        target = s.tempPID + (s.kWeatherPID * (base - outdoor) / 1000);
+        if(target > s.tempInLim - 50) target = s.tempInLim - 50;
+        if(target < minimum) target = minimum;
+        if(target > maximum) target = maximum;
+    } else target = s.tempPID;
+    return target;
+}
+
 // Датчики температуры, без которых алгоритм считает по выдуманным значениям
 // (датчика нет в конфигурации или он не привязан: подставляется 0 или тестовая
 // температура). Бит = роль датчика, номера датчиков знает HeatPump.
@@ -303,14 +346,29 @@ bool TargetIsTemp1(uint8_t rule, bool target_flag_return);
 #define NEED_TIN     0x04   // температура в доме
 #define NEED_TOUT    0x08   // температура улицы
 #define NEED_TBOILER 0x10   // температура бойлера
+// Потребители существующего компрессорного регулятора; нагреватели пока не подключаются.
+enum class ClimateConsumer : uint8_t {
+    Heating, // Отопление дома компрессором.
+    Cooling, // Охлаждение дома компрессором.
+    Dhw      // Нагрев бака компрессором.
+};
+// Требования конфигурации потребителя, а не универсальный запрет по качеству измерений.
+struct ClimateRequirements {
+    uint8_t temperature; // Маска ролей NEED_* с прежними требованиями старта.
+    bool outputCircuit;  // Компрессору нужен выходной контур конденсатора.
+    bool sourceCircuit;  // Компрессору нужен входной контур испарителя.
+};
+// Принимает потребителя, использование TIN и погодного регулирования.
+// Возвращает роли датчиков и контуры без проверки качества и без команд оборудованию.
+ClimateRequirements ClimateRequirementsFor(ClimateConsumer consumer, bool tin_used, bool weather);
+
 // house_on - режим дома не "выключено"; tin_used - цель по дому или гибридный
 // алгоритм; weather - включена погодозависимость; boiler_on - ГВС включён.
 uint8_t SensorsNeeded(bool house_on, bool tin_used, bool weather, bool boiler_on);
 
 
 // ---------------------------------------------------------------------------
-// Насосы в паузе ТН и циркуляция ГВС. Решение здесь, реле переключает вызывающий:
-// vServiceHP (раз в секунду) и vUpdate (раз в период управления).
+// Циркуляция ГВС. Решение вычисляется отдельно, реле переключает вызывающий.
 // ---------------------------------------------------------------------------
 
 // Что сделать с реле. _PLAN - плановое переключение (в журнал только при флаге RELP):
@@ -322,21 +380,6 @@ enum CLIMATE_RELAY_ACT {
 	RELAY_ON_PLAN,
 	RELAY_OFF_PLAN
 };
-
-// Шаг автомата "насосы в паузе ТН", вызывается раз в секунду. start_pump - HP.startPump:
-// 0 - автомат стоит, 1 - запуск, 2 - насосы выключены, 3 - включены (0 и 1 ставит HeatPump).
-// timer - счётчик секунд до переключения, хранится у вызывающего. work/pause - Option.workPump/
-// pausePump, секунды; work = 0 - функция выключена, pause = 0 - насосы включены всё время паузы ТН.
-// Запуск начинается с паузы насосов (pause секунд выключены), затем work включены и так далее. Возврат: RELAY_KEEP, RELAY_ON_PLAN или
-// RELAY_OFF_PLAN - для насоса отопления и насоса ТП вместе.
-uint8_t ClimatePumpPauseStep(uint8_t *start_pump, uint16_t *timer, uint16_t work, uint16_t pause);
-
-// ТЭН отопления (RHEAT), резерв или бивалент: включить, когда температура t (дом или улица) ниже target на hyst и ТН
-// хочет греть (want), выключить выше target или когда греть не нужно. ТЭН стоит в контуре отопления и без
-// циркуляции не включается, а при остановке насоса выключается (flow - насос выходного контура включён, 6.2):
-// прежде он включался в пуске раньше насосов, а после паузы ТН - при насосе, выключенном паузой насосов.
-// Возврат: RELAY_KEEP, RELAY_ON или RELAY_OFF.
-uint8_t ClimateAddHeatStep(bool on, int16_t t, int16_t target, int16_t hyst, bool want, bool flow);
 
 // Циркуляция ГВС (реле RPUMPB) при работающем ТН.
 struct CirculIn {
