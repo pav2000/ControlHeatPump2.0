@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2016-2026 by Pavel Panfilov <firstlast2007@gmail.com>  telegram @pav20000
- * &                       by Vadim Kulakov vad7@yahoo.com, vad711
  * "Народный контроллер 2.0" для тепловых насосов.
  * Данное программное обеспечение предназначено для управления
  * различными типами тепловых насосов для отопления и ГВС.
@@ -16,14 +15,16 @@
  * GNU General Public License for more details.
  */
 
+// Прошивка также включает код, разработанный Vadim Kulakov (vad7@yahoo.com, vad711).
+
 /*
  * Настройки ТН: сохранение и чтение в i2c EEPROM (формат с тегами и старый),
  * счётчики моточасов, сброс к заводским значениям, а также разбор и выдача
- * веб-параметров сети, времени и опций. Отдельная
- * единица трансляции.
+ * веб-параметров сети, времени и опций. Импорт файла проверяет настройки,
+ * профили и расписание перед применением.
  *
  * HeatPump.h тянет Constant.h, а с ним Config.h, поэтому условия
- * (USE_SCHEDULER, USE_UPS, NEXTION и прочие) разрешаются
+ * (USE_SCHEDULER, NEXTION и прочие) разрешаются
  * так же, как в главной единице трансляции. Проверено сверкой размеров
  * методов.
  */
@@ -37,8 +38,9 @@
 #include "../net/Message.h"      // Message
 #include "../hw/Nextion.h"      // myNextion
 #include "../hw/Clock.h"        // get_NTP_result
-#include "ServiceWarnings.h"
-#include "../net/ParamRegistry.h" // таблица параметров веб-API (внизу файла)
+#include "Protections.h"
+#include "../net/ParamRegistry.h" // таблицы параметров веб-API
+#include "../hw/FcSettings.h" // проверка модели и миграция записи ПЧ
 #include <stddef.h>               // offsetof
 
 // Сохранение и загрузка настроек, счётчиков моточасов и параметров,
@@ -48,7 +50,7 @@
 // семидесяти строк; удалена вместе с переходом на новый формат (шаг 6 плана).
 // Причина не в чистоте: пока функция существует, её однажды кто-нибудь
 // вызовет, и на носителе окажется смесь форматов. Читатель старого формата
-// остаётся - он в SettingsLegacy.cpp и удаляется отдельно, через год.
+// остаётся - он в секции чтения старого формата ниже.
 
 // Копирует из from в to не более have доступных и want ожидаемых байтов.
 // При пустом to пропускает запись, при короткой записи сохраняет хвост назначения.
@@ -116,6 +118,16 @@ int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		if(trace) journal.jprintf_time("CFG: неверная структура старого блока настроек\n");
 		return load_fail(ErrorCatalog::Code::kSETTINGS_DATA, from_RAM, static_cast<uint16_t>(SettingsDataCause::Structure));
 	}
+	// Первые четыре записи — опции, дата, сеть, уведомления. Пятая — ПЧ.
+	const uint8_t *driveRecord = buffer;
+	uint16_t driveLength = 0;
+	for(uint8_t i = 0; i < 4; ++i) settings_legacy_record(driveRecord, buffer_max, driveLength);
+	const uint8_t *driveData = settings_legacy_record(driveRecord, buffer_max, driveLength);
+	const uint16_t driveSize = fcSettingsSize(driveData, driveLength, configuredFcSettings);
+	if(driveLength && !driveSize) {
+		journal.jprintf_time("CFG: неподтверждённая модель ПЧ, запись %u байт\n", (unsigned)driveLength);
+		return load_fail(ErrorCatalog::Code::kSETTINGS_DATA, from_RAM, static_cast<uint16_t>(SettingsDataCause::Drive));
+	}
 #ifdef EEV_DEF
 	const type_settingsEEV *currentEEV = (const type_settingsEEV*)dEEV.get_save_addr();
 	if(!eev_bounds_scan(buffer, buffer_max, true, SAVE_TYPE_dEEV, offsetof(type_settingsEEV, minSteps),
@@ -135,7 +147,8 @@ int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 	load_struct(&DateTime, &p, buffer_max, sizeof(DateTime));
 	load_struct(&Network, &p, buffer_max, sizeof(Network));
 	load_struct(message.get_save_addr(), &p, buffer_max, message.get_save_size());
-	load_struct(dFC.get_save_addr(), &p, buffer_max, dFC.get_save_size());
+	p = driveRecord;
+	if(driveSize) fcLoadSettings(dFC.get_save_addr(), dFC.get_save_size(), driveData, driveSize, configuredFcSettings, DEF_FC_MAX_FREQ_GEN);
 
 	int16_t type = SAVE_TYPE_LIMIT;
 	while(p < buffer_max) {
@@ -163,10 +176,8 @@ int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		} else if(type == SAVE_TYPE_dSDM) {
 			copy_min(dSDM.get_save_addr(), data, len, dSDM.get_save_size());
 #endif
-#ifdef MQTT
 		} else if(type == SAVE_TYPE_clMQTT) {
 			copy_min(clMQTT.get_save_addr(), data, len, clMQTT.get_save_size());
-#endif
 		}
 	}
 #ifdef SENSOR_IP
@@ -266,6 +277,8 @@ int32_t HeatPump::save_all(bool saveCounters)
 	return ret;
 }
 
+// Записывает основной блок настроек с тегами, включая сетевой резерв и MQTT.
+// Заполняет crc рассчитанной контрольной суммой и возвращает результат записи.
 int32_t HeatPump::save_new(uint16_t &crc)
 {
 	crc = 0xFFFF;
@@ -295,7 +308,12 @@ int32_t HeatPump::save_new(uint16_t &crc)
 	if((result = save_rec(addr, NTAG_DateTime, (uint8_t *)&DateTime, sizeof(DateTime), crc)) != OK) return result;
 	if((result = save_rec(addr, NTAG_Network,  (uint8_t *)&Network,  sizeof(Network),  crc)) != OK) return result;
 	if((result = save_rec(addr, NTAG_Message,  message.get_save_addr(), message.get_save_size(), crc)) != OK) return result;
-	if((result = save_rec(addr, NTAG_FC,       dFC.get_save_addr(),     dFC.get_save_size(),     crc)) != OK) return result;
+	// Общий замок настроек защищает рабочую копию записи ПЧ с маркером модели.
+	static uint8_t driveSettings[51];
+	const uint16_t driveSize = dFC.get_save_size();
+	memcpy(driveSettings, dFC.get_save_addr(), driveSize);
+	driveSettings[driveSize] = static_cast<uint8_t>(configuredFcSettings);
+	if((result = save_rec(addr, NTAG_FC, driveSettings, driveSize + 1, crc)) != OK) return result;
 
 	for(uint8_t i = 0; i < TNUMBER; i++)
 		if((result = save_rec(addr, NTAG_sTemp, sTemp[i].get_save_addr(), sTemp[i].get_save_size(), crc)) != OK) return result;
@@ -315,9 +333,7 @@ int32_t HeatPump::save_new(uint16_t &crc)
 #ifdef USE_ELECTROMETER_SDM
 	if((result = save_rec(addr, NTAG_dSDM, dSDM.get_save_addr(), dSDM.get_save_size(), crc)) != OK) return result;
 #endif
-#ifdef MQTT
 	if((result = save_rec(addr, NTAG_clMQTT, clMQTT.get_save_addr(), clMQTT.get_save_size(), crc)) != OK) return result;
-#endif
 	if((result = save_rec(addr, NTAG_END, NULL, 0, crc)) != OK) return result;
 
 	if(writeEEPROM_I2C(addr, (uint8_t *)&crc, sizeof(crc))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_WRITE);
@@ -433,6 +449,20 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		                            sc.records, sc.truncated, sc.unknown, sc.end_seen);
 		if(from_RAM) return load_fail(ErrorCatalog::Code::kSETTINGS_DATA, from_RAM, static_cast<uint16_t>(SettingsDataCause::Structure));
 	}
+	// Не менять ни одну настройку, пока не проверены все записи ПЧ.
+	for(const uint8_t *record = p; p_max - record >= REC_HDR_SIZE;) {
+		const uint16_t tag = rec_hdr_tag(record);
+		const uint16_t len = rec_hdr_len(record);
+		const uint8_t *data = record + REC_HDR_SIZE;
+		if(tag == NTAG_END) break;
+		const bool truncated = len > p_max - data;
+		if(tag == NTAG_FC && (truncated || !fcSettingsSize(data, len, configuredFcSettings))) {
+			journal.jprintf_time("CFG: неподтверждённая модель ПЧ, запись %u байт\n", (unsigned)len);
+			return load_fail(ErrorCatalog::Code::kSETTINGS_DATA, from_RAM, static_cast<uint16_t>(SettingsDataCause::Drive));
+		}
+		if(truncated) break;
+		record = data + len;
+	}
 #ifdef EEV_DEF
 	const type_settingsEEV *currentEEV = (const type_settingsEEV*)dEEV.get_save_addr();
 	if(!eev_bounds_scan(p, p_max, false, NTAG_dEEV, offsetof(type_settingsEEV, minSteps),
@@ -456,7 +486,9 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		case NTAG_DateTime: copy_min(&DateTime, data, len, sizeof(DateTime)); break;
 		case NTAG_Network:  copy_min(&Network,  data, len, sizeof(Network));  break;
 		case NTAG_Message:  copy_min(message.get_save_addr(), data, len, message.get_save_size()); break;
-		case NTAG_FC:       copy_min(dFC.get_save_addr(),     data, len, dFC.get_save_size());     break;
+		case NTAG_FC:
+			fcLoadSettings(dFC.get_save_addr(), dFC.get_save_size(), data, len & ~1U, configuredFcSettings, DEF_FC_MAX_FREQ_GEN);
+			break;
 		case NTAG_sTemp:
 			if(len && n < TNUMBER) { copy_min(sTemp[n].get_save_addr(), data, len, sTemp[n].get_save_size()); afterT |= 1UL << n; }
 			break;
@@ -480,9 +512,7 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 #ifdef USE_ELECTROMETER_SDM
 		case NTAG_dSDM:     copy_min(dSDM.get_save_addr(), data, len, dSDM.get_save_size()); break;
 #endif
-#ifdef MQTT
 		case NTAG_clMQTT:   copy_min(clMQTT.get_save_addr(), data, len, clMQTT.get_save_size()); break;
-#endif
 		default: break;                          // незнакомый тег пропускается, сдвиг уже сделан
 		}
 	}
@@ -516,28 +546,25 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 	return size + 4;                             // длина всего блока: size без CRC, плюс CRC и поле длины. По ней веб ищет профили в файле
 }
 
-// Проверить контрольную сумму в EEPROM для данных на выходе ошибка, длина определяется из заголовка
-int8_t HeatPump::check_crc16_eeprom(int32_t addr, uint16_t size)
+// Читает size байт с адреса addr и сверяет CRC16 со следующим словом EEPROM.
+// Возвращает OK или код ошибки чтения либо контрольной суммы.
+// Вызывается под замком настроек или при однопоточном чтении на старте.
+int8_t check_crc16_eeprom(uint32_t addr, uint16_t size)
 {
-	// Читаем пачками, а не по байту. Побайтно это больше тысячи отдельных
-	// транзакций I2C, каждая с захватом семафора, и всё под остановленными
-	// задачами: там не работает ни idle-хук, ни vServiceHP, то есть watchdog
-	// не гладит никто, а его предел 10 секунд.
+	// Пакетное чтение ограничивает число транзакций I2C. Статический буфер
+	// экономит 64 байта стека веб-задачи.
+	static uint8_t block[64];
 	uint16_t crc = 0xFFFF;
-	// Буфер статический, а не на стеке: проверка вызывается из веб-задачи,
-	// где 64 байта - заметная доля стека (STACK_vWebX, 230 слов = 920 байт). Обслуживание
-	// семафором, гонки нет.
-	static uint8_t blk[64];
 	while(size) {
-		uint16_t n = size > sizeof(blk) ? sizeof(blk) : size;
-		if(readEEPROM_I2C(addr, blk, n)) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
-		crc = calc_crc16(blk, n, crc);
-		addr += n;
-		size -= n;
+		const uint16_t count = size > sizeof(block) ? sizeof(block) : size;
+		if(readEEPROM_I2C(addr, block, count)) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
+		crc = calc_crc16(block, count, crc);
+		addr += count;
+		size -= count;
 	}
-	uint16_t crc2;
-	if(readEEPROM_I2C(addr, (uint8_t *)&crc2, sizeof(crc2))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);   // чтение -2 за вычетом CRC16 из длины
-	if(crc == crc2) return OK; else return ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA);
+	uint16_t stored;
+	if(readEEPROM_I2C(addr, (uint8_t *)&stored, sizeof(stored))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
+	return crc == stored ? OK : ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA);
 }
 
 // ---- СЧЕТЧИКИ ----
@@ -626,7 +653,7 @@ void HeatPump::updateCount()
 // Без аргументов задаёт заводские опции, сохраняя прежнюю раскладку EEPROM.
 // Котёл выключен, температурный режим резерв, независимые none и пауза очищены.
 void HeatPump::resetSettingHP()
-{  
+{
 	Prof.initProfile();                           // Инициализировать профиль по умолчанию
 
 	Status.modWork = pOFF;                          // Что сейчас делает ТН (7 стадий)
@@ -704,7 +731,7 @@ void HeatPump::resetSettingHP()
 	SETBIT0(Network.flags, fPass);                 // !save! Использование паролей
 	strcpy(Network.passUser, "user");              // !save! Пароль пользователя
 	strcpy(Network.passAdmin, "admin");            // !save! Пароль администратора
-	Network.sizePacket = 1465;                      // !save! размер пакета для отправки
+	Network.reservedPacketSize = 1465;             // Прежнее начальное значение сохраняем в двоичном формате
 	SETBIT0(Network.flags, fNoAck);                // !save! бит 4 и delayAck не используются (опция «Не ждать ACK» удалена), поля хранятся ради формата файла
 	Network.delayAck = 10;                          // !save!
 	strcpy(Network.pingAdr, PING_SERVER);         // !save! адрес для пинга
@@ -750,128 +777,10 @@ void HeatPump::resetSettingHP()
 	Option.sleep = 5;                    //  Время засыпания минуты
 	Option.dim = 80;                     //  Якрость %
 	Option.pause = 5 * 60;               // Минимальное время простоя компрессора, секунды
-    SETBIT0(Option.flags, fBackupPower); // Использование резервного питания от генератора (ограничение мощности) 
+    SETBIT0(Option.flags, fBackupPower); // Использование резервного питания от генератора (ограничение мощности)
 	Option.maxBackupPower=3000;          // Максимальная мощность при питании от генератора (Вт)
 
 }
-
-// ---- Сетевые настройки ----
-//Получить параметр из строки
-char* HeatPump::get_network(char *var,char *ret)
-{
- if(strcmp(var,net_IP)==0){   return strcat(ret,IPAddress2String(Network.ip));          }else  
- if(strcmp(var,net_DNS)==0){      return strcat(ret,IPAddress2String(Network.sdns));   }else
- if(strcmp(var,net_GATEWAY)==0){   return strcat(ret,IPAddress2String(Network.gateway));}else                
- if(strcmp(var,net_SUBNET)==0){    return strcat(ret,IPAddress2String(Network.subnet)); }else  
- if(strcmp(var,net_DHCP)==0){      if (GETBIT(Network.flags,fDHCP)) return  strcat(ret,(char*)cOne);
-                                   else      return  strcat(ret,(char*)cZero);          }else
- if(strcmp(var,net_MAC)==0){       return strcat(ret,MAC2String(Network.mac));          }else  
- if(strcmp(var,net_RES_SOCKET)==0){
- 	return web_fill_tag_select(ret, "never:0;10 sec:0;30 sec:0;90 sec:0;",
-				Network.resSocket == 0 ? 0 :
-				Network.resSocket == 10 ? 1 :
-				Network.resSocket == 30 ? 2 :
-				Network.resSocket == 90 ? 3 : 4);
- }else if(strcmp(var,net_RES_W5200)==0){
-	 	return web_fill_tag_select(ret, "never:0;6 hours:0;24 hours:0;",
-					Network.resW5200 == 0 ? 0 :
-					Network.resW5200 == 60*60*6 ? 1 :
-					Network.resW5200 == 60*60*24 ? 2 : 3);
-  }else if(strcmp(var,net_PASS)==0){      if (GETBIT(Network.flags,fPass)) return  strcat(ret,(char*)cOne);
-                                    else      return  strcat(ret,(char*)cZero);               }else
-  if(strcmp(var,net_PASSUSER)==0){  return strcat(ret,Network.passUser);                      }else                 
-  if(strcmp(var,net_PASSADMIN)==0){ return strcat(ret,Network.passAdmin);                     }else   
-  if(strcmp(var,net_SIZE_PACKET)==0){return _itoa(Network.sizePacket,ret);          }else   
-    if(strcmp(var,net_INIT_W5200)==0){if (GETBIT(Network.flags,fInitW5200)) return  strcat(ret,(char*)cOne);       // флаг Контроль связи с чипом раз 10 сек.
-                                      else      return  strcat(ret,(char*)cZero);               }else      
-    if(strcmp(var,net_PORT)==0){return _itoa(Network.port,ret);                       }else    // Порт веб сервера
-    if(strcmp(var,net_PING_ADR)==0){  return strcat(ret,Network.pingAdr);                  }else
-    if(strcmp(var,net_PING_TIME)==0){
-    	return web_fill_tag_select(ret, "never:0;1 min:0;5 min:0;20 min:0;60 min:0;120 min:0;",
-					Network.pingTime == 0 ? 0 :
-					Network.pingTime == 1*60 ? 1 :
-					Network.pingTime == 5*60 ? 2 :
-					Network.pingTime == 20*60 ? 3 :
-					Network.pingTime == 60*60 ? 4 :
-					Network.pingTime == 120*60 ? 5 : 6);
-    } else if(strcmp(var,net_NO_PING)==0){if (GETBIT(Network.flags,fNoPing)) return  strcat(ret,(char*)cOne);
-                                   else      return  strcat(ret,(char*)cZero);                        }else
-    if(strcmp(var,net_RTR)==0){return _itoa(HP.get_netRtr(),ret);         }else
-    if(strcmp(var,net_SOCK_FAST)==0){if (GETBIT(Network.flags,fSockFast)) return  strcat(ret,(char*)cOne);
-                                   else      return  strcat(ret,(char*)cZero);                        }else                                                                                          
-
- return strcat(ret,(char*)cInvalid);
-}
-
-// Установить параметр дата и время из строки
-boolean HeatPump::set_datetime(char *var, char *c)
-{
-	int16_t buf[3];
-	// Интервалы считаются по времени работы (Uptime_s) и смены часов не замечают (раздел 6.5): сдвигать нечего
-	if(strcmp(var, time_TIME) == 0) {
-		if(!parseInt16_t(c, ':', buf, 2, 10) || buf[0] < 0 || buf[0] > 23 || buf[1] < 0 || buf[1] > 59) return false;
-		rtcSAM3X8.set_time(buf[0], buf[1], 0);  // внутренние
-		ClockManualTimeSet(false);
-	} else if(strcmp(var, time_DATE) == 0) {
-		uint8_t i = 0, f = 0;
-		char ch;
-		do { // ищем разделитель чисел
-			ch = c[i++];
-			if(ch >= '0' && ch <= '9') f = 1;
-			else if(f == 1) {
-				f = 2;
-				break;
-			}
-		} while(ch != '\0');
-		if(f != 2 || !parseInt16_t(c, ch, buf, 3, 10) || !ServiceDateValid(buf[0], buf[1], buf[2])) return false;
-		rtcSAM3X8.set_date(buf[0], buf[1], buf[2]); // внутренние
-		ClockManualTimeSet(true);
-	} else if(strcmp(var, time_NTP) == 0) {
-		if(strlen(c) == 0) return false;                                                 // пустая строка
-		if(strlen(c) > NTP_SERVER_LEN) return false;                                     // слишком длиная строка
-		else {
-			strcpy(DateTime.serverNTP, c);
-			return true;
-		}                           // ок сохраняем
-	} else if(strcmp(var, time_UPDATE) == 0) {
-		if(strcmp(c, cZero) == 0) {
-			SETBIT0(DateTime.flags, fUpdateNTP);
-			return true;
-		} else if(strcmp(c, cOne) == 0) {
-			SETBIT1(DateTime.flags, fUpdateNTP);
-			return true;
-		} else return false;
-	} else if(strcmp(var, time_UPDATE_I2C) == 0) {
-		if(strcmp(c, cZero) == 0) {
-			SETBIT0(DateTime.flags, fUpdateI2C);
-			return true;
-		} else if(strcmp(c, cOne) == 0) {
-			SETBIT1(DateTime.flags, fUpdateI2C);
-			return true;
-		} else return false;
-	} else return false;
-	return true;
-}
-
-// Получить параметр дата и время из строки
-void HeatPump::get_datetime(char *var, char *ret)
-{
-	if(strcmp(var, time_TIME) == 0) {
-		ret += strlen(ret);
-		NowTimeToStr(ret);
-		ret[5] = '\0';
-	} else if(strcmp(var, time_DATE) == 0) {
-		{ char d_[NOW_DATE_LEN]; strcat(ret, NowDateToStr(d_)); }
-	} else if(strcmp(var, time_NTP) == 0) {
-		strcat(ret, DateTime.serverNTP);
-	} else if(strcmp(var, time_UPDATE) == 0) {
-		if(GETBIT(DateTime.flags, fUpdateNTP)) strcat(ret, (char*) cOne); else strcat(ret, (char*) cZero);
-	} else if(strcmp(var, time_UPDATE_I2C) == 0) {
-		if(GETBIT(DateTime.flags, fUpdateI2C)) strcat(ret, (char*) cOne);
-		else strcat(ret, (char*) cZero);
-	} else strcat(ret, (char*) cInvalid);
-}
-
 
 // ---------------------------------------------------------------------------
 // Реестр параметров веб-API: опции ТН (oHP). Ядро - net/ParamRegistry.cpp,
@@ -960,11 +869,7 @@ static int api_get_ohp(uint8_t hook, uint8_t, ApiOut *o)
 	case O_TCHART:  api_put_int(o, HP.Option.tChart); break;
 	case O_CWCO:    api_put(o, Charts_when_comp_on ? "true" : "false"); break;
 	case O_NXT:     api_put(o, GETBIT(HP.Option.flags, fNextion) ? "true" : "false"); break;
-	case O_BP:      api_put(o, (GETBIT(HP.Option.flags, fBackupPower)
-#ifdef USE_UPS
-	                              && !HP.NO_Power
-#endif
-	                           ) ? "true" : "false"); break;
+	case O_BP:      api_put(o, GETBIT(HP.Option.flags, fBackupPower) ? "true" : "false"); break;
 	default: return AE_FAIL;
 	}
 	return AE_OK;
@@ -1076,7 +981,6 @@ static const ApiParam apiNetTab[] = {
 	PN_BIT(net_PASS, NO(flags), fPass, PT_B16, 0, 0, 0, 0),
 	PN_STR(net_PASSUSER,  NO(passUser),  PASS_LEN + 1, PF_AR, N_HASHU),
 	PN_STR(net_PASSADMIN, NO(passAdmin), PASS_LEN + 1, PF_AR, N_HASHA),
-	PN_U16(net_SIZE_PACKET, 64, 2048, 1, NO(sizePacket), 0),
 	PN_BIT(net_INIT_W5200, NO(flags), fInitW5200, PT_B16, 0, 0, 0, 0),
 	PN_U16(net_PORT, 1, 65534, 1, NO(port), 0),
 	PN_STR(net_PING_ADR, NO(pingAdr), 40, 0, 0),
@@ -1152,22 +1056,266 @@ static const ApiParam apiTimeTab[] = {
 	{ "ntp_result", 0, 0, 0, 0, 1, PT_CALL, PF_RO, MK_TEXT, TM_NTPR, 0 },    // итог последней синхронизации: "попытка;код;чч:мм:сс" или пусто
 };
 static void *api_base_time(uint8_t) { return HP.api_datetime(); }
+// Читает часы, календарь или результат NTP по hook и записывает строку в o.
+// Возвращает код API, часы не меняет.
 static int api_get_time(uint8_t hook, uint8_t, ApiOut *o)
 {
-	char t[40]; t[0] = 0;
-	if(hook == TM_TIME) HP.get_datetime((char*) time_TIME, t);
-	else if(hook == TM_DATE) HP.get_datetime((char*) time_DATE, t);
-	else if(hook == TM_NTPR) get_NTP_result(t);
-	else return AE_FAIL;
-	api_put_str(o, t);
+	char text[40] = {};
+	switch(hook) {
+	case TM_TIME: NowTimeToStr(text); text[5] = '\0'; break;
+	case TM_DATE: NowDateToStr(text); break;
+	case TM_NTPR: get_NTP_result(text); break;
+	default: return AE_FAIL;
+	}
+	api_put_str(o, text);
 	return AE_OK;
 }
+
+// Проверяет строку val для часов или календаря, заданных hook.
+// Возвращает код API. Допустимое значение устанавливает в RTC и подтверждает ручной ввод.
 static int api_set_time(uint8_t hook, uint8_t, const char *val)
 {
-	if(hook == TM_TIME) return HP.set_datetime((char*) time_TIME, (char*) val) ? AE_OK : AE_BAD_VALUE;     // val - рабочая копия ядра
-	if(hook == TM_DATE) return HP.set_datetime((char*) time_DATE, (char*) val) ? AE_OK : AE_BAD_VALUE;
-	return AE_FAIL;
+	int16_t fields[3];
+	if(hook == TM_TIME) {
+		if(!parseInt16_t(val, ':', fields, 2, 10) || fields[0] < 0 || fields[0] > 23 ||
+		   fields[1] < 0 || fields[1] > 59) return AE_BAD_VALUE;
+		rtcSAM3X8.set_time(fields[0], fields[1], 0);
+		ClockManualTimeSet(false);
+	} else if(hook == TM_DATE) {
+		const char *sep = val;
+		while(*sep && (*sep < '0' || *sep > '9')) ++sep;
+		while(*sep >= '0' && *sep <= '9') ++sep;
+		if(!*sep || !parseInt16_t(val, *sep, fields, 3, 10) ||
+		   !ServiceDateValid(fields[0], fields[1], fields[2])) return AE_BAD_VALUE;
+		rtcSAM3X8.set_date(fields[0], fields[1], fields[2]);
+		ClockManualTimeSet(true);
+	} else return AE_FAIL;
+	return AE_OK;
 }
 static const ApiOps apiOpsTime = { api_base_time, api_get_time, api_set_time, 0, 0, 0, 0, 0 };
 extern const ApiGroup ApiGrpTime;
 const ApiGroup ApiGrpTime = { "time", apiTimeTab, sizeof(apiTimeTab) / sizeof(apiTimeTab[0]), &apiOpsTime };
+
+/*
+ * Чтение старых форматов сохранения. Назначение файла и правило правки -
+ * в Settings.h. Коротко: здесь ничего не переписывается, только
+ * перенесено дословно, и файл целиком предназначен к удалению.
+ */
+
+// Выбор размеров слотов профиля по версии настроек: сравнения идут от старшей версии
+// к младшей.
+//
+// ver <= 135: поля DailySwitch в той версии не существовало, поэтому его длина задана
+// нулём (вызывающий копирует DailySwitch безусловно): ноль означает "поля не было", и
+// значения по умолчанию остаются. Неинициализированная длина читала бы с шины
+// произвольный размер. Ветка не покрыта тестами, файлов настроек версии 135 не
+// существует; нужны ли вообще версии ниже 147, решать надо отдельно.
+bool legacy_profile_sizes(uint8_t ver, LegacyProfileSizes *s, uint16_t hdr_size)
+{
+	if(ver > 146) return false;                  // конверсия не нужна
+	if(ver <= 135) {
+		s->dataProfile  = 120;
+		s->SaveON       =  12;
+		s->HeatCool     =  50;
+		s->Boiler       =  80;
+		s->DailySwitch  =   0;   // в этой версии поля не было (см. выше)
+		s->total = hdr_size + s->dataProfile + s->SaveON + s->HeatCool + s->HeatCool + s->Boiler;
+	} else if(ver <= 143) {
+		s->dataProfile  = 120;
+		s->SaveON       =  12;
+		s->HeatCool     =  36;
+		s->Boiler       =  64;
+		s->DailySwitch  =  30;
+		s->total = hdr_size + s->dataProfile + s->SaveON + s->HeatCool + s->HeatCool + s->Boiler + s->DailySwitch;
+	} else {                                     // ver <= 146
+		s->dataProfile  = 120;
+		s->SaveON       =  12;
+		s->HeatCool     =  38;
+		s->Boiler       =  64;
+		s->DailySwitch  =  30;
+		s->total = hdr_size + s->dataProfile + s->SaveON + s->HeatCool + s->HeatCool + s->Boiler + s->DailySwitch;
+	}
+	return true;
+}
+
+// Расписание имеет контрольную сумму с версии 145: HP.Option.ver <= 144 ? OK : check_crc16_eeprom()
+bool legacy_scheduler_has_crc(uint8_t ver)
+{
+	return ver > 144;
+}
+
+// Для devEEV::after_load: в версии 128 флаги ЭРВ лежали в поле верхней границы перегрева.
+void legacy_eev_flags(uint8_t ver, uint16_t *flags, uint8_t *OHCor_TDIS_TCON_MAX)
+{
+	if(ver == 128) {                             // Конвертация флагов
+		*flags = *OHCor_TDIS_TCON_MAX;
+		*OHCor_TDIS_TCON_MAX = 50;
+	}
+}
+
+// До версии 139 счётчики лежали по другой схеме.
+bool legacy_motohour_needed(uint8_t ver)
+{
+	return ver <= 138;
+}
+
+// До версии 134 настройки пересохранялись сразу после чтения: if(HP.Option.ver <= 133) HP.save();
+bool legacy_resave_after_load(uint8_t ver)
+{
+	return ver <= 133;
+}
+
+// ---------------------------------------------------------------------------
+// ЧТЕНИЕ ВСЕХ НАСТРОЕК СТАРОГО ФОРМАТА - одной функцией: три области лежат в разных регионах
+// EEPROM, их последовательность и поправки по версиям собраны здесь.
+//
+// ЭТА ФУНКЦИЯ НИЧЕГО НЕ ПИШЕТ. Старые эпохи читаются в кеш (cache_load_legacy) и попадают на
+// носитель только при сохранении, по кнопке: чтение настроек не должно молча писать в EEPROM
+// при каждой загрузке.
+// ---------------------------------------------------------------------------
+// Выбор читателя. Версия лежит на смещении 3 от начала блока и в старом
+// формате, и в новом - это единственное, что у них общего, и ради этого
+// новый формат держит там свой байт версии. Проверено на трёх эталонных
+// файлах: у всех троих там 147.
+//
+// Эта функция исчезнет вместе с файлом: когда старый формат перестанет
+// поддерживаться, выбирать будет не из чего.
+
+// Загружает настройки из EEPROM через buffer ёмкостью capacity, затем расписание и профили.
+// Возвращает длину блока настроек либо первую ошибку чтения или миграции.
+int32_t HeatPump::load_all(uint8_t *buffer, uint16_t capacity)
+{
+	uint8_t probe[NEW_OFS_VER + 1];
+	if(readEEPROM_I2C(I2C_SETTING_EEPROM, probe, sizeof(probe))) {
+		journal.jprintf(" Settings: read error\n");
+		return load_fail(ErrorCatalog::Code::kSETTINGS_READ, 0);
+	}
+	const bool newFormat = probe[NEW_OFS_VER] >= SETTINGS_VER_NEW;
+	const int32_t size = newFormat ? load_new(buffer, capacity, 0) : load(buffer, capacity, 0);
+	if(size < 0) return size;
+	const int8_t parts = load_parts();
+	if(parts != OK) return parts;
+	if(!newFormat && legacy_resave_after_load(Option.ver)) {
+		const int32_t saved = save_all();
+		if(saved < 0) return saved;
+	}
+	return size;
+}
+
+// Проверяет секцию профилей между ptr и file_end. version задаёт раскладку старых слотов.
+// Возвращает длину секции с END и CRC либо -1 при отказе.
+static int32_t fileProfilesLen(const uint8_t *ptr, const uint8_t *file_end, uint8_t version, bool trace)
+{
+	int32_t len;
+	const int32_t available = file_end - ptr;
+	if(available < REC_HDR_SIZE) return -1;
+	const uint16_t tag = rec_hdr_tag(ptr);
+	if(tag == NTAG_Profile || tag == NTAG_END) {
+		ProfileScan ps;
+		profile_scan(ptr, file_end, NTAG_Profile, NTAG_END, 1 + sizeof(ProfileSlot), I2C_PROFIL_NUM, &ps);
+		len = ps.bytes + sizeof(uint16_t);               // плюс END (уже в bytes) и контрольная сумма
+		if(ps.bad_len || ps.bad_slot || ps.bad_tag || ps.truncated || !ps.end_seen || len > available) {
+			if(trace) journal.jprintf_time("CFG: профили файла, неверная длина %d, слот %d, тег %d, обрыв %d, END %d\n",
+			                              ps.bad_len, ps.bad_slot, ps.bad_tag, ps.truncated, ps.end_seen);
+			return -1;
+		}
+		// Контрольная сумма области: по всем байтам записей и заголовку END, как при записи в save_region
+		uint16_t crc_stored;
+		memcpy(&crc_stored, ptr + ps.bytes, sizeof(crc_stored));
+		uint16_t crc_file = calc_crc16((unsigned char*) ptr, ps.bytes, 0xFFFF);
+		if(crc_file != crc_stored) {
+			if(trace) journal.jprintf_time("CFG: CRC профилей рассчитана %04x, ожидалась %04x\n", crc_file, crc_stored);
+			return -1;
+		}
+	} else {
+		if(version >= SETTINGS_VER_NEW) return -1; // Новый формат профилей содержит CRC всей области.
+		LegacyProfileSizes sz;
+		const int32_t stride = legacy_profile_sizes(version, &sz, sizeof(uint8_t) + sizeof(uint16_t))
+		                       ? sz.total : HP.Prof.get_sizeProfile();
+		len = stride * I2C_PROFIL_NUM_LEGACY;
+		if(len > available) return -1;
+	}
+	if(len > I2C_SCHEDULER_EEPROM - I2C_PROFILE_EEPROM) return -1;
+	return len;
+}
+
+// Отказ файла сам по себе не меняет активную аварию ТН.
+static SettingsImportResult rejectImport(const char *reason, SettingsImportResult result = SettingsImportResult::Invalid)
+{
+	journal.event(Journal::Stamp::Time, "CFG", "RESTORE", "Файл отклонён: %s, CRC16=н/д", reason);
+	return result;
+}
+
+// Проверяет формат и границы всех секций перед применением. Основные настройки и расписание
+// загружает в ОЗУ, профили записывает в EEPROM. trace передан до загрузки новой маски.
+SettingsImportResult restoreSettingsFile(uint8_t *ptr, int32_t buf_len, bool trace)
+{
+	// Ищем HEADER_BIN в собранных бинарных данных без завершающего нуля.
+	const int32_t ml = sizeof(HEADER_BIN) - 1;
+	int32_t k = -1;
+	for(int32_t n = 0; n + ml <= buf_len; n++)
+		if(memcmp(ptr + n, HEADER_BIN, ml) == 0) { k = n + ml; break; }
+	if(k < 0) return rejectImport("нет заголовка настроек");
+	buf_len -= k;                                                        // дальше идут бинарные данные, без текстового заголовка
+	memmove(ptr, ptr + k, buf_len);
+	// Версия должна находиться в теле настроек перед CRC, а весь блок — в принятом файле.
+	const uint32_t block = settings_file_block_size(ptr, buf_len);
+	if(block < NEW_OFS_VER + 1 + sizeof(uint16_t)) return rejectImport("неверная длина блока настроек");
+	const uint8_t version = ptr[NEW_OFS_VER];
+	// Порог формата остаётся 150 независимо от версии, которой сохраняет прошивка.
+	if(version == 0 || version > VER_SAVE) return rejectImport("неподдерживаемая версия настроек");
+	const bool newFormat = version >= SETTINGS_VER_NEW;
+	const uint8_t *file_end = ptr + buf_len;
+	const int32_t profilesLen = fileProfilesLen(ptr + block, file_end, version, trace);
+	if(profilesLen < 0) return rejectImport("неверная секция профилей");
+	uint8_t *schedule = ptr + block + profilesLen;
+	uint16_t hint = 0;
+	if(file_end - schedule >= REC_HDR_SIZE && rec_hdr_tag(schedule) == NTAG_Scheduler) {
+		hint = rec_hdr_len(schedule);
+		if(!hint) return rejectImport("пустая секция расписания");
+		schedule += REC_HDR_SIZE;
+	}
+	const uint16_t scheduleLen = HP.Schdlr.file_data_len(schedule, file_end - schedule, hint, newFormat);
+	if(!scheduleLen) return rejectImport("неверная длина или CRC секции расписания");
+	if(HP.IsWorkingNow()) return rejectImport("ТН запущен", SettingsImportResult::Busy);
+
+	SettingsLock lock(HP.saving);
+	if(!lock) return rejectImport("идёт другая операция с настройками", SettingsImportResult::Busy);
+#ifdef EEV_DEF
+	// Загрузка вызывает InitStepper; проверка раннего снимка IsWorkingNow недостаточна.
+	if(!HP.beginEEVService()) return rejectImport("ТН или ЭРВ заняты", SettingsImportResult::Busy);
+	struct SettingsEEVGuard { ~SettingsEEVGuard() { HP.endEEVService(); } } eevGuard;
+#endif
+	const int32_t len = newFormat ? HP.load_new(ptr, block, 1) : HP.load(ptr, block, 1);
+	if(len <= 0) return SettingsImportResult::Invalid;
+	const unsigned crc = rec_hdr_tag(ptr + block - sizeof(uint16_t));
+	ptr += block;
+	if(writeEEPROM_I2C(I2C_PROFILE_EEPROM, ptr, profilesLen)) {
+		HP.Prof.invalidate_cache(ErrorNumber(ErrorCatalog::Code::kPROFILE_WRITE));
+		HP.Prof.update_list(HP.Prof.get_idProfile());
+		HP.set_Warning(ErrorCatalog::Code::kPROFILE_WRITE, "profiles", 0,
+		               "Сбой записи профилей. Настройки в ОЗУ, расписание прежнее");
+		return SettingsImportResult::Invalid;
+	}
+	int32_t profiles = HP.Prof.cache_load_all(trace);
+	if(profiles == OK) profiles = HP.Prof.load(HP.Option.numProf);
+	HP.Prof.update_list(HP.Prof.get_idProfile());
+	if(profiles < 0) {
+		HP.log_Event(static_cast<ErrorCatalog::Code>(profiles), "profiles", {},
+		             "Профиль не загружен. Профили в EEPROM, настройки в ОЗУ");
+		return SettingsImportResult::Invalid;
+	}
+	if(HP.Schdlr.loadFromBuf(schedule, file_end - schedule, scheduleLen, trace) != OK) {
+		HP.log_Event(ErrorCatalog::Code::kSETTINGS_DATA, "SCHED", {},
+		             "Сбой расписания. Настройки в ОЗУ, профили в EEPROM");
+		return SettingsImportResult::Invalid;
+	}
+#ifdef LOAD_VERIFICATION
+	const char *verification = "";
+#else
+	const char *verification = newFormat ? "" : " (проверка CRC отключена)";
+#endif
+	journal.event(Journal::Stamp::Time, "CFG", "RESTORE",
+	              "Настройки и расписание в ОЗУ, профили в EEPROM%s, CRC16=%04X", verification, crc);
+	return SettingsImportResult::Ok;
+}

@@ -21,9 +21,8 @@
 // ---------------------------------------------------------------------------
 #ifndef HeatPump_h
 #define HeatPump_h
-#include "SettingsLock.h"
-#include "HeatingControl.h"
-#include "HeatingDiagnostics.h"
+#include "Settings.h"
+#include "Heating.h"
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
 #include <stddef.h>                         // offsetof - для проверок раскладки сохраняемых структур
 #include "../hw/Hardware.h"
@@ -31,18 +30,15 @@
 #include "Profile.h"
 #include "Rtos.h"       // хендлы задач, семафоры, счётчики состояния контроллера
 #include "CommandQueue.h" // очередь команд управления ТН
-#include "HeatingCircuit.h"
-#include "ClimateContext.h"
-#include "Circulation.h"
+#include "Hydraulics.h"
+#include "ClimateTypes.h"
 #include "ClimateControl.h" // решение об управлении, мощности и COP
-#include "MotoHour.h"    // счётчики наработки: структуры записи и операции над ними
-#include "SettingsLegacy.h" // чтение старых форматов сохранения, файл целиком к удалению
 #include "../net/MQTT.h"
 #include "../hw/OmronFC.h"
 #include "../hw/VaconFC.h"
 #include "Scheduler.h"
-#include "WarningRecord.h"
-#include "PressureProtection.h"
+#include "Errors.h"
+#include "Protections.h"
 
 
 int32_t updatePID(int32_t errorPid, PID_STRUCT &pid, PID_WORK_STRUCT &pidw);
@@ -70,7 +66,7 @@ struct type_status
 // Счётчики и флаг графиков. Заголовок их ОБЪЯВЛЯЕТ, создаются они в
 // HeatPump.cpp: определение объекта в заголовке запрещает включить его
 // во вторую единицу трансляции, а значит и перевести в модуль кого-либо
-// из тех, кто эти счётчики читает (HeatPumpSettings, Statistics).
+// из тех, кто эти счётчики читает (Settings, Statistics).
 extern int32_t  motohour_OUT_work;   // рабочий для счётчиков - энергия на выходе
 extern int32_t  motohour_IN_work;    // рабочий для счётчиков - энергия на входе
 extern uint16_t task_updstat_chars;
@@ -178,7 +174,7 @@ struct type_NetworkHP
     uint32_t resW5200;                    // !save! Время сброса чипа     секунды
     char passUser[PASS_LEN+1];            // !save! Пароль пользователя
     char passAdmin[PASS_LEN+1];           // !save! Пароль администратора
-    uint16_t sizePacket;                  // !save! Размер пакета для отправки в байтах
+    uint16_t reservedPacketSize;          // !save! Место бывшего параметра SIZE в двоичном формате настроек
     uint16_t port;                        // !save! порт веб сервера
     uint8_t delayAck;                     // !save! не используется (опция «Не ждать ACK» удалена), поле хранится ради формата файла
     char pingAdr[40];                     // !save! адрес для пинга, может быть в любом виде
@@ -243,6 +239,7 @@ static_assert(offsetof(type_NetworkHP, sdns) == 12, "сдвинулся dns");
 static_assert(offsetof(type_NetworkHP, mac) == 36, "сдвинулся mac");
 static_assert(offsetof(type_NetworkHP, passUser) == 48, "сдвинулся пароль пользователя");
 static_assert(offsetof(type_NetworkHP, passAdmin) == 59, "сдвинулся пароль администратора");
+static_assert(offsetof(type_NetworkHP, reservedPacketSize) == 70, "сдвинулся резерв бывшего SIZE");
 static_assert(offsetof(type_NetworkHP, pingAdr) == 75, "сдвинулся адрес пинга");
 static_assert(offsetof(type_NetworkHP, pingTime) == 116, "сдвинулось последнее поле сети");
 static_assert(offsetof(type_NetworkHP, rtr) == 118, "rtr должен лежать в байтах выравнивания сразу за pingTime: тогда размер записи и старые файлы не меняются");
@@ -253,15 +250,6 @@ static_assert(sizeof(type_mqtt) == 196, "изменилась раскладка
 
 // ---- Электросчётчик ----
 static_assert(sizeof(type_settingSDM) == 6, "изменилась раскладка настроек счётчика");
-
-// Структура для хранения состояния ТН в момент работы.
-struct type_statusHP
-{
- uint32_t comp_ON;                        // Время включения компрессора
- uint32_t comp_OFF;                       // Время выключения компрессора
- uint32_t pumpCO_ON;                      // Время включения насоса системы отопления
- uint32_t pumpCO_OFF;                     // Время выключения насоса системы отопления
-};
 
 // ---- ОСНОВНОЙ КЛАСС ----
 class HeatPump
@@ -379,7 +367,7 @@ class HeatPump
     void raise_ModbusError(ModbusResult result, const char *device,
                            ErrorCatalog::Code transport = ErrorCatalog::Code::kMODBUS_EXCHANGE);
 	bool    compressor_emergency_off();                                                           // аварийный останов компрессора (raise_Error): true - останов отдан
-	SAFETY_WHY safety_check(SAFETY_OUT out, bool on, const char *name, const char *src);              // межблокировки выходов (Safety.h), отказ - в журнал
+	SAFETY_WHY safety_check(SAFETY_OUT out, bool on, const char *name, const char *src);              // межблокировки выходов (Protections.h), отказ - в журнал
 
     // Строковые функции
     char *StateToStr();                 // Получить состояние ТН в виде строки
@@ -387,7 +375,7 @@ class HeatPump
     void get_StateModworkStr(char *strReturn);
     char *TestToStr();                  // Получить режим тестирования
     int8_t save_DumpJournal(boolean f); // Записать состояние теплового насоса в журнал
-    // int32_t save(void) - записи в старом формате больше нет, см. HeatPumpSettings.cpp
+    // int32_t save(void) - записи в старом формате больше нет, см. Settings.cpp
     int32_t load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM); // Считать настройки из i2c или RAM, на выходе код ошибки (меньше нуля)
     // ---- НОВЫЙ формат, версия 150. Каркас записи описан в Util.h ----
     int32_t save_all(bool saveCounters = false);                          // записать ВСЕ настройки новым форматом; занято — I2C_BUSY
@@ -438,22 +426,15 @@ class HeatPump
    Profile Prof;                        // Текуший профиль
    Scheduler Schdlr;					// Расписание
 
-   #ifdef MQTT
       clientMQTT clMQTT;                // MQTT клиент
-   #endif
   // Сетевые настройки
-    char*   get_network(char *var,char *ret);       // Получить параметр из строки
-  //  inline uint16_t get_sizePacket() {return Network.sizePacket;} // Получить размер пакета при передаче
-    inline uint16_t get_sizePacket() {return 2048;} // Получить размер пакета при передаче
     
-    type_NetworkHP  *api_network()  { return &Network; }    // для таблицы параметров веб-API (HeatPumpSettings.cpp): поля сети приватные
+    type_NetworkHP  *api_network()  { return &Network; }    // для таблицы параметров веб-API (Settings.cpp): поля сети приватные
     type_DateTimeHP *api_datetime() { return &DateTime; }   // то же для настроек времени
     uint8_t set_hashUser();                               // расчитать хеш для пользователя возвращает длину хеша
     uint8_t set_hashAdmin();                              // расчитать хеш для администратора возвращает длину хеша
     
    // Дата время
-    boolean set_datetime(char *var, char *c);              //  Установить параметр дата и время из строки
-    void    get_datetime(char *var,char *ret);             //  Получить параметр дата и время из строки
     IPAddress get_ip() { return Network.ip;}               //  Получить ip адрес
     IPAddress get_sdns() { return Network.sdns;}           //  Получить sdns адрес
     IPAddress get_subnet() { return Network.subnet;}       //  Получить subnet адрес
@@ -645,8 +626,6 @@ class HeatPump
     // Настройки опций
     type_optionHP Option;                  // Опции теплового насоса
 
-    uint8_t  NO_Power;					  // Нет питания основных узлов, 2 - нужно запустить после восстановления
-    uint8_t  NO_Power_delay;
     boolean  HeatBoilerUrgently;		  // Срочно нужно ГВС
     void     set_HeatBoilerUrgently(boolean onoff);
 
@@ -656,7 +635,8 @@ class HeatPump
     // Публикует code после уже выполненного драйвером останова; доступен только двум инверторам.
     void record_StoppedError(ErrorCatalog::Code code, const char *device,
                              ErrorDetail detail = {}, const char *meaning = nullptr);
-    void    StartResume(boolean start);    // Функция Запуска/Продолжения работы ТН - возвращает ок или код ошибки
+    bool    checkStartConfiguration(bool start);
+    void    StartResume(boolean start);    // Запуск или возобновление работы ТН задачей команд.
     void    StopWait(boolean stop);        // Функция Останова/Ожидания ТН  - возвращает код ошибки
     int8_t  ResetFC();                     // Сброс инвертора, если он стоит в ошибке, проверяется наличие инвертора и проверка ошибки
     int16_t getPower(void);               // Получить мощность потребления ТН (нужно при ограничении мощности при питании от резерва)
@@ -672,7 +652,7 @@ class HeatPump
     void dbg_before_save();               // Флаги отладки: из зеркала в Option перед записью
     void resetSettingHP();                // Функция сброса настроек охлаждения и отопления
     void relayAllOFF();                   // Все реле выключить
-    boolean boilerAddHeat(bool &resetHeater, bool &clearUrgent); // Запрос ТЭНа и отложенные действия.
+    BoilerHeatRequest boilerAddHeat(); // Запрос ТЭНа и отложенные действия.
     void finishSalmonella(const char *reason, bool completed); // Завершение с сохранением причины.
     boolean switchBoiler(boolean b);      // Переключение на нагрев бойлера ТН true-бойлер false-отопление/охлаждение
     boolean checkEVI();                   // Проверка и если надо включение EVI если надо то выключение возвращает состояние реле
@@ -706,7 +686,7 @@ class HeatPump
     uint32_t heatingScanSequence = 0; // Цикл в момент последнего сканирования проводных датчиков.
     bool heatingScanSeen = false; // После сканирования провод требует нового цикла.
     volatile uint32_t heatGeneration = 0;     // Меняется при отзыве допуска и новом разрешённом пуске.
-    volatile uint32_t heatStopGeneration = 0; // Только STOP/аварии: внутренние переходы пуска его не меняют.
+    volatile uint32_t heatStopGeneration = 0; // Отменяет незавершённый пуск при принятой команде останова или revokeHeating(true).
     volatile bool heatStopped = true;        // При загрузке и после STOP нужен новый успешный StartResume.
     volatile bool heatChangingProfile = false; // Загрузка профиля не даёт ON ни по старым, ни по частичным данным.
     int16_t boilerTripLimit = 0;             // Предел TBOILER при срабатывании, в сотых °C.
@@ -714,7 +694,6 @@ class HeatPump
     enum class BoilerDischargeResult { Completed, Interrupted };
     void finishBoilerDischarge(BoilerDischargeResult result, const char *reason); // Однократно закрыть интервал сброса тепла
     boolean check_compressor_pause();     // проверка на паузу между включениями
-    int8_t check_crc16_eeprom(int32_t addr, uint16_t size);// Проверить контрольную сумму в EEPROM для данных на выходе ошибка, длина определяется из заголовка
     boolean setState(TYPE_STATE_HP st);   // установить состояние теплового насоса
           
     // Версия формата, действовавшая до перехода на новый. Нужна читателям
@@ -734,8 +713,7 @@ class HeatPump
     // Ошибки и описания
     void copy_errorInfo(ErrorEventInfo &info, char *text, size_t size) const;
     ActiveError activeError{};             // Согласованное состояние активной аварии и останова
-    WarningRecord lastWarning{};          // Снимок последнего предупреждения
-    char lastWarningText[160]{};           // Операторский текст предупреждения без маркера и номера
+    WarningSnapshot lastWarning;          // Метаданные и текст последнего предупреждения.
     WarningEpisodes warningEpisodes{};    // Независимые ключи эпизодов для подавления чередующихся повторов
     NotifyRecent safetyWarnings{};        // Недавние правила межблокировок по источнику и причине
     uint8_t fSD;                          // Признак наличия SD карты: 0 - нет, 1 - есть, но пустая, 2 - есть, веб в наличии

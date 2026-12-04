@@ -52,7 +52,8 @@ function render(v) {
 		kv('Температура платы (DS3231)', fixed.temp && fixed.temp != '–' ? fixed.temp + '°' : '–') + kv('Свободная память', fixed.ram || '–');
 	sec[0].rows.forEach(function(r) {
 		if(/Строка статуса/.test(r[0])) { status = r; return; }
-		h += kv(r[0], r[1], /SUPC|0x/.test(r[0] + r[1]));
+		if(r[0].startsWith('Регистры контроллера питания (SUPC)') || r[0] === 'Контроль за работой драйвера ЭРВ') return;
+		h += kv(r[0], r[1], /0x/.test(r[0] + r[1]));
 	});
 	put('ctl', h);
 	var st = '';
@@ -60,7 +61,17 @@ function render(v) {
 		'<div class="legend2"><b>State:</b> 0 выключен, 1 стартует, 2 останавливается, 3 работает, 4 ожидание, 5 ошибка. <b>modWork:</b> код режима и точка возврата алгоритма — расшифровка на странице <a href="log.html">«Диагностика → Журнал»</a>. <b>fHP(0x..):</b> 01 — BoilerTogetherHeat.</div>';
 	st += '<div class="sbh">Времена</div>' + (by['Времена'] || []).map(function(r) { return kv(r[0], r[1] || '—'); }).join('');
 	put('st', st);
-	put('err', (by['Счетчики ошибок'] || []).map(function(r) { return kv(r[0], r[1]); }).join(''));
+	var errors = by['Счетчики ошибок'] || [];
+	var dmaTimeout = errors.find(function(r) { return r[0].startsWith('Чтений по DMA шины SPI с таймаутом'); });
+	var dmaOverrun = errors.find(function(r) { return r[0].startsWith('Переполнений приёмника SPI при чтении по DMA'); });
+	put('err', errors.map(function(r) {
+		if(r[0] === 'Операций DMA, закончившихся во время вытеснения потока') return '';
+		if(dmaTimeout && dmaOverrun) {
+			if(r === dmaTimeout) return kv('Ошибки SPI DMA (таймауты / переполнения)', dmaTimeout[1] + ' / ' + dmaOverrun[1]);
+			if(r === dmaOverrun) return '';
+		}
+		return kv(r[0], r[1]);
+	}).join(''));
 	var g = by['Глобальные счетчики (Всего за весь период)'] || [], z = by['Сезонные счетчики'] || [];
 	put('gl', g.map(function(r, i) { return i == 0 ? '' : kv(r[0], r[1]); }).join('') + '<div class="sbh">Сезонные счётчики' + (z.length ? ' · сброс ' + z[0][1] : '') + '</div>' + z.map(function(r, i) { return i == 0 ? '' : kv(r[0], r[1]); }).join(''));
 	put('gl-since', g.length ? 'с ' + g[0][1] : '');

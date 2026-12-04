@@ -23,10 +23,10 @@
  * трансляции.
  *
  * HeatPump.h тянет Constant.h, а с ним Config.h, поэтому три условия
- * (USE_UPS, EEV_DEF, EEV_PREFER_PERCENT) разрешаются так же, как в главной
+ * (EEV_DEF, EEV_PREFER_PERCENT) разрешаются так же, как в главной
  * единице трансляции. Проверено сверкой размеров методов.
  */
-#include "HeatPump.h"     // HeatPump, HP, Status, dRelay, dFC, dEEV, sTemp, sADC, sInput, rtcSAM3X8, NO_Power
+#include "HeatPump.h"     // HeatPump, HP, Status, dRelay, dFC, dEEV, sTemp, sADC, sInput, rtcSAM3X8
 #include "Rtos.h"         // Tasks, _delay, SemaphoreTake/Give
 #include "../log/Statistics.h"   // Stats
 #include "../net/WebShared.h"    // Socket[], fABORT_SOCK
@@ -103,8 +103,7 @@ void HeatPump::sendCommand(TYPE_COMMAND c)
 	const bool stopping = (flags & CQ_START) && (running == pSTOP || (c != pREPEAT && get_State() == pSTOPING_HP));
 	if(!stopping)
 		r = CommandQueue_Push(&cmdq, running, c, flags);
-	const bool heatingStop = !stopping && r != CQ_FULL &&
-	                         (c == pSTOP || c == pRESET || c == pWAIT || c == pREPEAT);
+	const bool heatingStop = !stopping && r != CQ_FULL && CommandBlocksHeating(c);
 	// Защёлка ставится вместе с очередью: после приёма STOP старый ON уже невозможен.
 	if(heatingStop) { ++heatGeneration; ++heatStopGeneration; heatStopped = true; }
 	irqRestore(pm);
@@ -193,10 +192,6 @@ int8_t HeatPump::runCommand()
 			Reset_Controller(RESET_PLANNED_MARK);   // плановый: в счёт аварийных перезагрузок не идёт
 			break;
 		case pREPEAT:
-			if(NO_Power) { // Нет питания - ожидание
-				NO_Power = 2;
-				goto xWait;
-			}
 			StopWait(_stop);                            // Попытка запустит ТН (по числу пусков)
 			num_repeat++;                               // увеличить счетчик повторов пуска ТН
 			deferredStart.Arm(xTaskGetTickCount(), Option.delayRepeadStart * configTICK_RATE_HZ);
@@ -217,7 +212,6 @@ int8_t HeatPump::runCommand()
 			save_all();                                        // сохранить ВСЕ настройки, см. save_all
 			break;
 		case pWAIT:   // Перевод в состяние ожидания  - особенность возможна блокировка задач - используем семафор
-xWait:
 			if(takeUpdateLock())
 			{
 				Tasks.Task_vUpdate_run = false;					      // Остановить задачу обновления ТН vUpdate (Tasks.xHandleUpdate)
@@ -314,16 +308,14 @@ char *HeatPump::StateToStrEN()
 	return (char*)"Status ?"; 							   // 6 - Эта ошибка возникать не должна!
 }
 
+// Дописывает обозначение текущего режима в строку strReturn, для ожидания добавляет многоточие.
+// Буфер должен вмещать добавляемое обозначение, возвращаемого значения нет.
 void HeatPump::get_StateModworkStr(char *strReturn)
 {
 	if(get_State() == pOFF_HP) {
 		strcat(strReturn, MODE_HP_STR[0]);
 	} else if(get_State() == pWAIT_HP) {
-#ifdef USE_UPS
-		if(NO_Power) strcat(strReturn,"No Power!");
-		else
-#endif
-			strcat(strReturn, "...");
+		strcat(strReturn, "...");
 	} else /*if(get_State() == pWORK_HP)*/ {
 		if((get_modWork() & pHEAT)) strcat(strReturn, MODE_HP_STR[1]);
 		else if((get_modWork() & pCOOL)) strcat(strReturn, MODE_HP_STR[2]);
@@ -372,3 +364,124 @@ int8_t HeatPump::save_DumpJournal(boolean f)
 	((journal).*(fn))(cStrEnd);
 	return OK;
 }
+
+// ---- РАЗМОРОЗКА ВОЗДУШНИКА ----
+#ifdef DEFROST
+#define TEMP_NO_DEFROST    600   // температура выше которой разморозка не включается
+#define TEMP_STEAM_DEFROST 200   // температура ниже которой оттаиваем паром
+#define TEMP_END_DEFROST   1500  // температура окончания оттайки
+// Проверяет условия оттайки воздушного испарителя по датчику обмерзания или температуре.
+// При старте управляет компрессором и выходами, ожидает завершения и регистрирует результат.
+void HeatPump::defrost()
+{
+      if (get_State()==pOFF_HP) return;                                    // если ТН не работает то выходим
+      const char *defrostTimeout = nullptr;                                         // оттайка не закончилась за DEFROST_WAIT_MAX
+	      bool defrostInterrupted = false;
+
+      #ifdef R4WAY            // Нет четырехходового - нет режима охлаждения
+  if (dRelay[R4WAY].get_Relay() == false) return;                          // режим охлаждения - размораживать не надо, у меня false это охлаждение.
+#else
+ raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);return;                 // Четырех ходового нет разморозка не возможна - это косяк конфигурации
+      #endif
+
+// Реализовано два алгоритма выбор по наличию SFROZEN
+#ifdef SFROZEN    // Алгоритм разморозки по датчику  SFROZEN
+      if (sInput[SFROZEN].get_Input()==SFROZEN_OFF) {startDefrost=0;return;  }    // размораживать не надо - датчик говорит что все ок
+
+      // организация задержки перед включением
+      if (startDefrost==0) startDefrost=xTaskGetTickCount();               // первое срабатывание датчика - запоминаем время (тики)
+      if (!Defrost_DelayPassed(xTaskGetTickCount(), startDefrost, Option.delayDefrostOn))  return; //  Еще рано размораживать
+      // придется размораживать
+	       journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Начата оттайка по датчику обмерзания");
+       Switch_R4WAY(true);  // охлаждение
+
+       compressorON();                                                 // включить компрессор на холод
+
+      // ПОТОЛОК ОЖИДАНИЯ. До нарезки сна залипший датчик приводил к перезагрузке
+      // по молчанию задачи через 120 с - грубо, но заметно. Теперь пауза
+      // отмечается, и без потолка это было бы молчаливое вечное ожидание
+      // с компрессором в режиме оттайки. DEFROST_WAIT_MAX задаёт предел.
+      for(uint16_t w = 0; sInput[SFROZEN].get_Input()!=SFROZEN_OFF; w++)   // ждем оттаивания
+      {
+        if(w >= DEFROST_WAIT_MAX / 10) { defrostTimeout = "Истекло ожидание датчика обмерзания"; break; }
+      Watchdog_SleepHere(10*1000);                              // Задержка на 10 сек
+        journal.jprintf(" Wait process defrost . . .\n");
+	        if(get_State() == pOFF_HP || get_State() == pSTARTING_HP || get_State() == pSTOPING_HP) {
+	          defrostInterrupted = true;
+	          break;
+	        }
+      }
+#else          // Алгоритм разморозки по температуре
+  if (sTemp[TOUT].get_Temp()>TEMP_NO_DEFROST) return;                      // Если температура на улице выше TEMP_NO_DEFROST ТН не обмерзает
+  if ((is_compressor_on()) && (Uptime_s()-startCompressor<15*60)) return;   // компрессор работает, но прошло менее 15 минут - размораживать не надо
+  if (sTemp[TEVAIN].get_Temp()-sTemp[TOUT].get_Temp()>-1200) {startDefrost=0;return;  }   // размораживать не надо - условие не наступило
+  journal.jprintf("Next step, defrost . . .\n");
+  // организация задержки перед включением
+  if (startDefrost==0) startDefrost=xTaskGetTickCount();                    // первое срабатывание датчика - запоминаем время (тики)// Наступило условие, средняя температура испарителя ниже воздуха, более чем 15С - запоминаем время (тики)
+  if (!Defrost_DelayPassed(xTaskGetTickCount(), startDefrost, Option.delayDefrostOn))  return;  // Еще рано размораживать
+	  journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Начата оттайка по температуре испарителя");
+	 // Дальше в зависимости от работает компрессор или нет - это главное условие
+	  if (is_compressor_on())
+	  {
+	    if (dRelay[R4WAY].get_Relay() == true) // Если четырехходовой стоит на тепло - Главный вариант
+	    {
+		// Компрессор работает и 4-х ходовой стоит на тепле то хитро переключаем 4-х ходовой в положение холод
+		compressorOFF();
+		    if (sTemp[TOUT].get_Temp()<=TEMP_STEAM_DEFROST)                        // Если температура на улице ниже или равна TEMP_STEAM_DEFROST то оттаиваем паром
+			     {
+			      dRelay[PUMP_IN].set_OFF();                                        // выключаем вентилятор
+			     }
+		    }
+	    else  {
+			raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);
+			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: ошибка конфигурации");
+			return;
+	    }           // ХА ХА  Работаем на охлаждение но при этом требуется разморозка - Это косяк Карл, но до сюда не доедит
+
+	  }
+	  else  // Компрессор не работает - тяжелый случай все делаем руками
+	  {
+	   dRelay[R4WAY].set_OFF();                                                       // переключаем 4ходовик на оттайку
+	   _delay(1*1000);   // WDT-OK: одиночная секундная пауза развязки реле, не цикл
+	   dRelay[PUMP_OUT].set_OFF();                                                   // Включение насоса выходного контура
+		 if (sTemp[TOUT].get_Temp()>TEMP_STEAM_DEFROST)                              // Если температура на улице ниже или равна TEMP_STEAM_DEFROST то оттаиваем паром
+		 {
+		  dRelay[PUMP_IN].set_ON();                                                  // включаем вентилятор
+		 }
+	      compressorON();                                                    // включить компрессор на разморозку
+	  } // Компрессор не работает
+
+	 // ТН в нужном состоянии надо только ждать
+	 // ПОТОЛОК ОЖИДАНИЯ, та же причина, что и у цикла по датчику обмерзания выше.
+	 for(uint16_t w = 0; sTemp[TEVAOUT].get_Temp()<TEMP_END_DEFROST; w++)   // Ждем оттаивания, поднятия температуры выхода испарителя. Испаритель и конденсатор меняются местами?
+		{
+		  if(w >= DEFROST_WAIT_MAX / 10) { defrostTimeout = "Истекло ожидание конца разморозки горячим газом"; break; }
+		  Watchdog_SleepHere(10*1000);                                                      // Задержка на 10 сек
+		  journal.jprintf(" Wait process HEAT GAS defrost . . .\n");
+			  if(activeError.code || get_State() == pOFF_HP || get_State() == pSTARTING_HP || get_State() == pSTOPING_HP) {
+				  defrostInterrupted = true;
+				  break;
+			  }
+		}
+#endif // #ifdef SFROZEN
+    // Завершение
+	if(defrostTimeout) {                                                     // залипший датчик или неисправный испаритель: оттайки по кругу не нужны
+		if(++defrostFails >= DEFROST_FAILS_MAX) {
+			compressorOFF();
+			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
+			raise_Error(ErrorCatalog::Code::kDEFROST_TIMEOUT, "DEFROST", {}, defrostTimeout);                         // останов ТН
+			return;
+		}
+		log_Event(ErrorCatalog::Code::kDEFROST_TIMEOUT, "DEFROST", {}, defrostTimeout);
+	} else defrostFails = 0;                                                 // оттайка прошла - счёт неудач заново
+	compressorOFF();                                                         // выключить компрессор   Пока пусть будет так, в дальнейшем надо доработать
+	Watchdog_SleepHere(Option.delayDefrostOff*1000);                                     // Задержка путь стекут остатки воды
+	// Таймаут уже зарегистрирован как отклонение или авария.
+	if(defrostTimeout)
+		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
+	else
+		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "%s",
+		              defrostInterrupted || activeError.code ? "Оттайка прервана" : "Оттайка завершена");
+
+}
+#endif

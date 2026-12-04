@@ -30,11 +30,11 @@
 #include "../core/HeatPump.h"     // HeatPump, HP, устройства и датчики
 #include "WebShared.h"    // Socket[], Watchdog_StatWeb, get_Counts
 #include "Network.h"      // initW5200, sendBufferRTOS, socketInfo, nameWiznet
-#include "../core/ServiceWarnings.h"
+#include "../core/Protections.h"
 #include "../log/Statistics.h"   // Stats, имена файлов статистики
 #include "../hw/Clock.h"        // get_NTP_result: итог последней синхронизации времени
 #include "../util/Util.h"         // _itoa, ftoa, dptoa, byteToHex, addressToHex
-#include "../core/ControlPolicy.h"   // Spi0_Check - конфигурация SPI0 для вкладки «SPI&Web»
+#include "../hw/Board.h"
 #include <new>
 #include <SerialFlash.h>          // объём флеш для sys.spi
 
@@ -104,9 +104,7 @@ static void sysInfoText(char *strReturn)
 	strcat(strReturn,"Счетчик числа сбросов мютекса захвата шины SPI|");_itoa(Diag.num_resMutexSPI,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Счетчик числа сбросов мютекса захвата шины I2C|");_itoa(Diag.num_resMutexI2C,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Попыток взять замок при остановленном планировщике (должно быть 0)|");_itoa(Diag.num_semSuspended,strReturn);strcat(strReturn,";");
-	#ifdef MQTT
 	strcat(strReturn,"Счетчик числа повторных соединений MQTT клиента|");_itoa(Diag.num_resMQTT,strReturn);strcat(strReturn,";");
-	#endif
 	strcat(strReturn,"Счетчик неудачных ping|");_itoa(Diag.num_resPing,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Чтений по DMA шины SPI с таймаутом (должно быть 0)|");_itoa(Diag.num_dmaTimeout,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Переполнений приёмника SPI при чтении по DMA (должно быть 0)|");_itoa(Diag.num_dmaOverrun,strReturn);strcat(strReturn,";");
@@ -150,14 +148,6 @@ static void wc_CONST(char *strReturn)
 		strcat(strReturn,"__DATE__ __TIME__|Дата и время сборки прошивки|");strcat(strReturn,__DATE__);strcat(strReturn," ");strcat(strReturn,__TIME__) ;strcat(strReturn,";");
 		strcat(strReturn,"CONFIG_NAME|Имя конфигурации|");strcat(strReturn,CONFIG_NAME);strcat(strReturn,";");
 		strcat(strReturn,"CONFIG_NOTE|");strcat(strReturn,CONFIG_NOTE);strcat(strReturn,"|;");
-		strcat(strReturn,"configCPU_CLOCK_HZ|Частота CPU (МГц)|");_itoa(configCPU_CLOCK_HZ/1000000,strReturn);strcat(strReturn,";");
-		// Частоты SPI - фактические, по делителю, который стоит в шине (84 МГц / SCBR): запрошенные частоты SD и Flash могут отличаться от фактических
-		// округляются вниз до 28 и 42. Устройство, которое не инициализировалось (нет карты), - 0.
-		strcat(strReturn,"SD_SPI_SPEED|Частота SPI SD карты (МГц)|");_itoa(spiBusMHz(SPIDEV_SD), strReturn);strcat(strReturn,";");
-		strcat(strReturn,"W5200_SPI_SPEED|Частота SPI сети "); strcat(strReturn,nameWiznet);strcat(strReturn," (МГц)|");_itoa(spiBusMHz(SPIDEV_NET), strReturn);strcat(strReturn,";");
-#ifdef SPI_FLASH
-		strcat(strReturn,"FLASH_SPI_SPEED|Частота SPI флеш памяти (МГц)|");_itoa(spiBusMHz(SPIDEV_FLASH), strReturn);strcat(strReturn,";");
-#endif
 		strcat(strReturn,"I2C_SPEED|Частота работы шины I2C (кГц)|"); _itoa(I2C_SPEED/1000,strReturn); strcat(strReturn,";");
 		strcat(strReturn,"UART_SPEED|Скорость отладочного порта (бод)|");_itoa(UART_SPEED,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"WDT_TIME|Период сторожевого таймера, 0 - нет (сек)|");_itoa(WDT_TIME,strReturn);strcat(strReturn,";");
@@ -167,8 +157,7 @@ static void wc_CONST(char *strReturn)
 		else if(&MODBUS_PORT_NUM==&Serial3) strcat(strReturn,"3");
 		else strcat(strReturn,"?");
 		strcat(strReturn,";");
-		strcat(strReturn,"MODBUS_PORT_SPEED|Скорость обмена (бод)|");_itoa(MODBUS_PORT_SPEED,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"MODBUS_PORT_CONFIG|Конфигурация порта|8N1;");
+		strcat(strReturn,"MODBUS_PORT_SPEED|Скорость обмена (бод) / формат|");_itoa(MODBUS_PORT_SPEED,strReturn);strcat(strReturn," / 8N1;");
 		strcat(strReturn,"MODBUS_TIME_WAIT|Максимальное время ожидания освобождения порта (мсек)|");_itoa(MODBUS_TIME_WAIT,strReturn);strcat(strReturn,";");
 		// Инвертор
 		strcat(strReturn,"DEVICEFC|Поддержка инвертора для компрессора|");
@@ -192,13 +181,10 @@ static void wc_CONST(char *strReturn)
 		else strcat(strReturn,"?");
 		strcat(strReturn,";");
 		strcat(strReturn,"NEXTION_PORT_SPEED|Скорость обмена (бод)|");_itoa(NEXTION_PORT_SPEED,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"NEXTION_UPDATE|Время обновления информации на дисплее Nextion (мсек)|");_itoa(NEXTION_UPDATE,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"NEXTION_READ|Время опроса дисплея Nextion (мсек)|");_itoa(NEXTION_READ,strReturn);strcat(strReturn,";");
 
 		// Карта
 		m_snprintf(strReturn + strlen(strReturn), 128, "SD_FAT_VERSION|Версия библиотеки SdFat|%s;", SD_FAT_VERSION);
 		m_snprintf(strReturn + strlen(strReturn), 128, "USE_SD_CRC|SD - Использовать проверку CRC|%c;", USE_SD_CRC ? '0'+USE_SD_CRC : USE_SD_CRC_FOR_WRITE ? 'W' : '-');
-		strcat(strReturn,"SD_REPEAT|SD - Число попыток чтения, при неудаче переход на работу без карты|");_itoa(SD_REPEAT,strReturn);strcat(strReturn,";");
 
 		// W5200
 		strcat(strReturn,"W5200_THREAD|Число потоков для сетевого чипа (web сервера) "); strcat(strReturn,nameWiznet);strcat(strReturn,"|");_itoa(W5200_THREAD,strReturn);strcat(strReturn,";");
@@ -206,10 +192,8 @@ static void wc_CONST(char *strReturn)
 		strcat(strReturn,"STACK_vWebX|Размер стека для задачи одного web потока "); strcat(strReturn,nameWiznet);strcat(strReturn," (х4 байта)|");_itoa(STACK_vWebX,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"W5200_NUM_PING|Число попыток пинга до определения потери связи |");_itoa(W5200_NUM_PING,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"W5200_MAX_LEN|Размер аппаратного буфера  сетевого чипа "); strcat(strReturn,nameWiznet);strcat(strReturn," (байт)|");_itoa(W5200_MAX_LEN,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"INDEX_FILE|Файл загружаемый по умолчанию|");strcat(strReturn,INDEX_FILE);strcat(strReturn,";");
 		strcat(strReturn,"TIME_ZONE|Часовой пояс|");_itoa(TIME_ZONE,strReturn);strcat(strReturn,";");
 		// FreeRTOS
-		strcat(strReturn,"FREE_RTOS_ARM_VERSION|Версия библиотеки FreeRTOS|");_itoa(FREE_RTOS_ARM_VERSION,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"configTICK_RATE_HZ|Квант времени системы FreeRTOS (мкс)|");_itoa(configTICK_RATE_HZ,strReturn);strcat(strReturn,";");
 
 		strcat(strReturn,"TIME_READ_SENSOR|Период опроса датчиков (мсек)|");_itoa(TIME_READ_SENSOR,strReturn);//strcat(strReturn,";");
@@ -219,9 +203,7 @@ static void wc_CONST(char *strReturn)
 static void wc_CONST1(char *strReturn)
 {
 		strcat(strReturn,"TIME_CONTROL|Период управления тепловым насосом (мсек)|");_itoa(TIME_CONTROL,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"TIME_EEV|Период управления ЭРВ (мсек)|");_itoa(TIME_EEV,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"TIME_WEB_SERVER|Период опроса web сервера "); strcat(strReturn,nameWiznet);strcat(strReturn," (мсек)|");_itoa(TIME_WEB_SERVER,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"TIME_COMMAND|Период разбора команд управления ТН (мсек)|");_itoa(TIME_COMMAND,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"TIME_I2C_UPDATE |Период синхронизации внутренних часов с I2C часами (мсек)|");_itoa(TIME_I2C_UPDATE,strReturn);strcat(strReturn,";");
 		// i2c
 		strcat(strReturn,"I2C_COUNT_EEPROM|Адрес внутри чипа I2C с которого пишется счетчики ТН|"); strcat(strReturn,uint16ToHex(I2C_COUNT_EEPROM)); strcat(strReturn,";");
@@ -251,7 +233,6 @@ static void wc_CONST1(char *strReturn)
 		strcat(strReturn,"SALMONELLA_TEMP|Целевая температура обеззараживания ГВС (°C)|");_dtoa(strReturn, SALMONELLA_TEMP, 2);strcat(strReturn,";");
 		// ЭРВ
 #ifdef EEV_DEF
-		strcat(strReturn,"EEV_QUEUE|Длина очереди команд шагового двигателя ЭРВ|");_itoa(EEV_QUEUE,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"EEV_INVERT|Инвертирование направления движения ЭРВ (по выходам)|");
 #ifdef EEV_INVERT
 		strcat(strReturn,"ON;");
@@ -276,10 +257,8 @@ static void wc_CONST1(char *strReturn)
 		strcat(strReturn,"Ошибочная;");
 #endif
 #endif   // EEV
-#ifdef MQTT
 		strcat(strReturn,"MQTT_NUM_ERR_OFF|Число ошибок отправки подряд при котором отключается сервис MQTT (флаг сбрасывается)|");_itoa(MQTT_NUM_ERR_OFF,strReturn);strcat(strReturn,";");
 
-#endif
 		strcat(strReturn,"DEMO|Режим демонстрации (эмуляция датчиков)|");
 #ifdef DEMO
 		strcat(strReturn,"ON;");
@@ -519,7 +498,7 @@ static const ApiParam apiStateTab[] = {
 	SPN("cop",         S_COP),         // Full COP; null - не рассчитан
 	{ "power_out",  0, 0, 0, 0, 1000, PT_CALL, PF_RO, MK_NUM, S_PWRO, 0 },     // выходная мощность, кВт
 	{ "power_geo",  0, 0, 0, 0, 1000, PT_CALL, PF_RO, MK_NUM, S_PWRG, 0 },     // мощность геоконтура, кВт
-	{ "power_220",  0, 0, 0, 0, 1000, PT_CALL, PF_RO, MK_NUM, S_PWR220, 0 },   // потребляемая мощность, кВт; null - пропало питание (USE_UPS)
+	{ "power_220",  0, 0, 0, 0, 1000, PT_CALL, PF_RO, MK_NUM, S_PWR220, 0 },   // потребляемая мощность, кВт
 	SPN("overcool",    S_OVERCOOL),    // переохлаждение, K
 #ifdef VCC_CONTROL
 	{ "vcc",        0, 0, 0, 0, 100, PT_CALL, PF_RO | PF_AR, MK_NUM, S_VCC, 0 },  // входное напряжение питания, В
@@ -532,38 +511,11 @@ struct ApiEventSnapshot {
 	char warningText[160]; // Операторский текст предупреждения без маркера и номера
 };
 
-// Читает поле состояния по hook в ответ o, используя снимок аварии при его наличии. Возвращает статус API.
-static int api_get_state(uint8_t hook, uint8_t, ApiOut *o)
+// Дописывает в o поле климатического режима или измерения по hook.
+// Возвращает AE_OK для известного поля и AE_FAIL для остальных ключей.
+static int api_get_climate_state(uint8_t hook, ApiOut *o)
 {
-	char t[64]; t[0] = 0;
 	switch(hook) {
-	case S_WORK:    api_put(o, HP.IsWorkingNow() ? "true" : "false"); break;
-	case S_MODE:    api_put_str(o, HP.StateToStr()); break;
-	case S_ERRCODE: api_put_int(o, o->events ? o->events->error.code : HP.get_errcode()); break;
-	case S_ERROR: api_put_str(o, o->events && o->events->error.code ? o->events->error.text : "OK"); break;
-	case S_WARNING: api_put_int(o, o->events ? o->events->warning.code : 0); break;
-	case S_WARNING_TEXT: api_put_str(o, o->events ? o->events->warningText : ""); break;
-	case S_ERROR_DETAIL:
-		if(o->events) api_put_event_detail(o, o->events->error.code, o->events->error.source, o->events->error.detail);
-		else api_put(o, "null");
-		break;
-	case S_WARNING_DETAIL:
-		if(o->events) api_put_event_detail(o, o->events->warning.code, o->events->warning.device, o->events->warning.detail);
-		else api_put(o, "null");
-		break;
-	case S_TIME:    HP.get_datetime((char*) time_TIME, t); api_put_str(o, t); break;
-	case S_DATE:    HP.get_datetime((char*) time_DATE, t); api_put_str(o, t); break;
-	case S_UPTIME:  TimeIntervalToStr(HP.get_uptime(), t); api_put_str(o, t); break;
-	case S_CPU:     api_put_int(o, Diag.CPU_LOAD); break;
-	case S_LASTCMD: {
-		uint32_t c = HP.get_command_completed();
-		if(!c) api_put(o, "null"); else { TimeIntervalToStr(Uptime_s() - c, t, 1); api_put_str(o, t); }
-		break; }
-	case S_STATUS: {
-		const int8_t code = o->events ? o->events->error.code : HP.get_errcode();
-		if(code == OK) HP.get_StateModworkStr(t); else { strcpy(t, "Error "); _itoa(code, t); }
-		api_put_str(o, t);
-		break; }
 	case S_MODEH:   api_put_int(o, HP.get_modeHouse()); break;
 	case S_TRGHOME:
 		if(HP.get_modeHouse() == pHEAT) api_put_dec(o, HP.get_targetTempHeat(), 100);
@@ -596,18 +548,53 @@ static int api_get_state(uint8_t hook, uint8_t, ApiOut *o)
 	case S_PWRO:    api_put_dec(o, HP.powerOUT, 1000); break;
 	case S_PWRG:    api_put_dec(o, HP.powerGEO, 1000); break;
 	case S_PWR220:
-#ifdef USE_UPS
-		if(HP.NO_Power) { api_put(o, "null"); break; }
-#endif
 		api_put_dec(o, HP.power220, 1000); break;
 	case S_OVERCOOL: api_put_dec(o, HP.get_overcool(), 100); break;
 #ifdef VCC_CONTROL
 	case S_VCC:     api_put_dec(o, (int32_t)(Diag.AdcVcc * 100 / K_VCC_POWER), 100); break;
 #endif
+	default: return AE_FAIL;
+	}
+	return AE_OK;
+}
+
+// Дописывает поле состояния по hook в ответ o со снимком аварии при его наличии.
+// Ключи климата передаёт обработчику измерений. Возвращает статус API.
+static int api_get_state(uint8_t hook, uint8_t, ApiOut *o)
+{
+	char t[64]; t[0] = 0;
+	switch(hook) {
+	case S_WORK:    api_put(o, HP.IsWorkingNow() ? "true" : "false"); break;
+	case S_MODE:    api_put_str(o, HP.StateToStr()); break;
+	case S_ERRCODE: api_put_int(o, o->events ? o->events->error.code : HP.get_errcode()); break;
+	case S_ERROR: api_put_str(o, o->events && o->events->error.code ? o->events->error.text : "OK"); break;
+	case S_WARNING: api_put_int(o, o->events ? o->events->warning.code : 0); break;
+	case S_WARNING_TEXT: api_put_str(o, o->events ? o->events->warningText : ""); break;
+	case S_ERROR_DETAIL:
+		if(o->events) api_put_event_detail(o, o->events->error.code, o->events->error.source, o->events->error.detail);
+		else api_put(o, "null");
+		break;
+	case S_WARNING_DETAIL:
+		if(o->events) api_put_event_detail(o, o->events->warning.code, o->events->warning.device, o->events->warning.detail);
+		else api_put(o, "null");
+		break;
+	case S_TIME:    NowTimeToStr(t); t[5] = 0; api_put_str(o, t); break;
+	case S_DATE:    NowDateToStr(t); api_put_str(o, t); break;
+	case S_UPTIME:  TimeIntervalToStr(HP.get_uptime(), t); api_put_str(o, t); break;
+	case S_CPU:     api_put_int(o, Diag.CPU_LOAD); break;
+	case S_LASTCMD: {
+		uint32_t c = HP.get_command_completed();
+		if(!c) api_put(o, "null"); else { TimeIntervalToStr(Uptime_s() - c, t, 1); api_put_str(o, t); }
+		break; }
+	case S_STATUS: {
+		const int8_t code = o->events ? o->events->error.code : HP.get_errcode();
+		if(code == OK) HP.get_StateModworkStr(t); else { strcpy(t, "Error "); _itoa(code, t); }
+		api_put_str(o, t);
+		break; }
 	case S_STARTDT: DecodeTimeDate(HP.get_startDT(), t); api_put_str(o, t); break;
 	case S_RESETCAUSE: api_put_str(o, ResetCause()); break;
 	case S_TEMPRTC: api_put_dec(o, getTemp_RtcI2C(), 100); break;
-	default: return AE_FAIL;
+	default: return api_get_climate_state(hook, o);
 	}
 	return AE_OK;
 }
@@ -631,11 +618,9 @@ static const ApiOps apiOpsState = { 0, api_get_state, api_set_state, 0, api_mask
 static const ApiGroup ApiGrpState = { "state", apiStateTab, sizeof(apiStateTab) / sizeof(apiStateTab[0]), &apiOpsState };
 
 extern const ApiGroup ApiGrpSlot, ApiGrpCal, ApiGrpChart, ApiGrpChartCfg;
-int api_chart(const char *q, ApiOut *o);       // HeatPumpCharts.cpp
+int api_chart(const char *q, ApiOut *o);       // Charts.cpp
 extern const ApiGroup ApiGrpOhp, ApiGrpNet, ApiGrpTime, ApiGrpSched, ApiGrpTemp, ApiGrpMessage, ApiGrpRelay, ApiGrpPress, ApiGrpFlow, ApiGrpInput;
-#ifdef MQTT
 extern const ApiGroup ApiGrpMqtt;
-#endif
 #ifdef SENSOR_IP
 extern const ApiGroup ApiGrpIpsens;
 #endif
@@ -1111,9 +1096,7 @@ static const ApiOps apiOpsTest = { 0, api_get_test, api_set_test, 0, 0, 0, 0, 0 
 static const ApiGroup ApiGrpTest = { "test", apiTestTab, sizeof(apiTestTab) / sizeof(apiTestTab[0]), &apiOpsTest };
 
 static const ApiGroup *const apiGroups[] = { &ApiGrpState, &ApiGrpHeat, &ApiGrpCool, &ApiGrpBoiler, &ApiGrpOhp, &ApiGrpNet, &ApiGrpTime,
-#ifdef MQTT
 	&ApiGrpMqtt,
-#endif
 	&ApiGrpMessage, &ApiGrpSys, &ApiGrpProfile, &ApiGrpSlot, &ApiGrpDbg, &ApiGrpVer, &ApiGrpTest, &ApiGrpSched, &ApiGrpCal, &ApiGrpChart, &ApiGrpChartCfg, &ApiGrpTemp, &ApiGrpRelay, &ApiGrpPress, &ApiGrpFlow, &ApiGrpInput, &ApiGrpFc,
 #ifdef EEV_DEF
 	&ApiGrpEev,
@@ -1183,21 +1166,18 @@ static int apiAct_net_apply(ApiOut *o, const char *)
 }
 static int apiAct_test_mail(ApiOut *o, const char *)
 {
-	char t[40]; t[0] = 0;
 	if(!HP.message.setTestMail()) return AE_FAIL;            // письмо ставится в очередь, итог - ключ message.mail_ret
-	HP.message.get_messageSetting((char*) mess_SMTP_RCPTTO, t);
-	api_put_str(o, t);                                       // получатель
+	api_put_str(o, HP.message.mailRecipient());                                       // получатель
 	return AE_OK;
 }
 static int apiAct_test_sms(ApiOut *o, const char *)
 {
-	char t[40]; t[0] = 0;
 	if(!HP.message.setTestSMS()) return AE_FAIL;
-	HP.message.get_messageSetting((char*) mess_SMS_PHONE, t);
-	api_put_str(o, t);
+	api_put_str(o, HP.message.smsRecipient());
 	return AE_OK;
 }
-#ifdef MQTT
+// Взводит запрос пробной отправки на Народный мониторинг для главной веб-задачи.
+// Параметр действия не используется. Пишет имя сервера в o и возвращает статус API.
 static int apiAct_test_narodmon(ApiOut *o, const char *)
 {
 	if(!HP.clMQTT.get_NarodMonUse()) return AE_NA;           // отправка выключена
@@ -1205,7 +1185,6 @@ static int apiAct_test_narodmon(ApiOut *o, const char *)
 	api_put_str(o, HP.clMQTT.get_narodMon_server());
 	return AE_OK;
 }
-#endif
 static int apiAct_reset_terr(ApiOut *o, const char *) { HP.Reset_TempErrors(); api_put(o, "\"ok\""); return AE_OK; }   // счётчики и коды ошибок датчиков температуры
 // Поиск датчиков OneWire. Результат - прежняя строка "номер:тип:t:адрес;..." одним JSON-значением: страница датчиков её разбирает.
 // Сканирование пишет во временную область второй половины выходного буфера, затем строка копируется в ответ.
@@ -1463,15 +1442,32 @@ static void api_put_modbus_failure(ApiOut *o, ModbusResult result)
 	api_putc(o, '}');
 }
 
+// Читает регистр или катушку id:par в указанном формате type.
+// Записывает результат обмена в result и добавляет значение в o. Для неизвестного типа возвращает false.
+static bool api_read_modbus_value(ApiOut *o, uint8_t id, uint16_t par, char type, ModbusResult &result)
+{
+	uint16_t w16 = 0;
+	int32_t l32 = 0;
+	float f = 0;
+	if(type == 'w') { if((result = Modbus.readInputRegisters16(id, par, &w16)).Succeeded()) api_put_int(o, w16); }
+	else if(type == 'l') { if((result = Modbus.readInputRegisters32(id, par, (uint32_t *)&l32)).Succeeded()) api_put_int(o, l32); }
+	else if(type == 'i') { if((result = Modbus.readInputRegistersFloat(id, par, &f)).Succeeded()) api_put_dec(o, (int32_t) (f * 100), 100); }
+	else if(type == 'h') { if((result = Modbus.readHoldingRegisters16(id, par, &w16)).Succeeded()) api_put_int(o, w16); }
+	else if(type == 'f') { if((result = Modbus.readHoldingRegistersFloat(id, par, &f)).Succeeded()) api_put_dec(o, (int32_t) (f * 100), 100); }
+	else if(type == 'c') { if((result = Modbus.readCoil(id, par, (boolean *)&w16)).Succeeded()) api_put_int(o, w16 & 1); }
+	else return false;
+	return true;
+}
+
 // Разбирает p формата «устройство:тип:адрес[=значение]» и пишет в o результат обмена.
 // wr разрешает запись перед контрольным чтением. Возвращает статус обработки API.
 static int api_modbus(ApiOut *o, const char *p, bool wr)
 {
-	char *c1 = (char *) strchr(p, ':');
+	const char *c1 = strchr(p, ':');
 	if(!c1 || c1 == p || !c1[1] || c1[2] != ':' || !c1[3]) return AE_BAD_VALUE;
 	uint8_t id = (uint8_t) atoi(p);
 	char type = c1[1];
-	char *av = c1 + 3;
+	const char *av = c1 + 3;
 	uint16_t par = (uint16_t) atoi(av);
 	const char *val = 0;
 	if(wr) { val = strchr(av, '='); if(!val || !val[1]) return AE_BAD_VALUE; val++; }
@@ -1487,16 +1483,9 @@ static int api_modbus(ApiOut *o, const char *p, bool wr)
 		_delay(MODBUS_TIME_TRANSMISION * 10);                  // пауза перед чтением обратно
 	}
 	if(result.Succeeded()) {
-		uint16_t w16 = 0; int32_t l32 = 0; float f = 0;
 		const uint16_t mark = o->len;
 		api_put(o, "{\"v\":");
-		if(type == 'w') { if((result = Modbus.readInputRegisters16(id, par, &w16)).Succeeded()) api_put_int(o, w16); }
-		else if(type == 'l') { if((result = Modbus.readInputRegisters32(id, par, (uint32_t *)&l32)).Succeeded()) api_put_int(o, l32); }
-		else if(type == 'i') { if((result = Modbus.readInputRegistersFloat(id, par, &f)).Succeeded()) api_put_dec(o, (int32_t) (f * 100), 100); }
-		else if(type == 'h') { if((result = Modbus.readHoldingRegisters16(id, par, &w16)).Succeeded()) api_put_int(o, w16); }
-		else if(type == 'f') { if((result = Modbus.readHoldingRegistersFloat(id, par, &f)).Succeeded()) api_put_dec(o, (int32_t) (f * 100), 100); }
-		else if(type == 'c') { if((result = Modbus.readCoil(id, par, (boolean *)&w16)).Succeeded()) api_put_int(o, w16 & 1); }
-		else return AE_BAD_VALUE;
+		if(!api_read_modbus_value(o, id, par, type, result)) return AE_BAD_VALUE;
 		if(result.Succeeded()) { api_putc(o, '}'); return AE_OK; }
 		o->len = mark; o->p[mark] = 0;                         // откат заготовки «{"v":» без вычитания из переполненного буфера
 	}
@@ -1555,9 +1544,7 @@ static const ApiAction apiActions[] = {
 #ifdef TEST_WATCHDOG
 	{ "test.wdt",       0, apiAct_test_wdt },
 #endif
-#ifdef MQTT
 	{ "test.narodmon",  0, apiAct_test_narodmon },
-#endif
 	{ "power.off",      1, apiAct_power_off },
 	{ "profile.load",   1, apiAct_profile_load },
 	{ "profile.save",   0, apiAct_profile_save },
@@ -1626,11 +1613,7 @@ static void api_ver(const ApiCtx *c, ApiOut *o)
 #else
 		",\"sdm\":0"
 #endif
-#ifdef MQTT
 		",\"mqtt\":1"
-#else
-		",\"mqtt\":0"
-#endif
 		);
 #ifdef SENSOR_IP
 	api_put(o, ",\"ipsens\":"); api_put_int(o, IPNUMBER);

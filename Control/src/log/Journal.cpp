@@ -182,35 +182,44 @@ void Journal::Format(void)
 	                          "Не удалось записать заголовок I2C-журнала", false, true);
 }
     
-// Печать только в консоль
-void Journal::printf(const char *format, ...)             
+// Форматирует format с args под L1, добавляет запрошенную отметку времени.
+// Пишет в подключённую консоль и, при toJournal, в журнал. Ничего не возвращает.
+void Journal::_vpost(Stamp stamp, bool toJournal, const char *format, va_list args)
 {
-	if(!Is_otg_vbus_high()) return;
+	if(!toJournal && !Is_otg_vbus_high()) return;
 	if(!_lock()) return;
-	va_list ap;
-	va_start(ap, format);
-	m_vsnprintf(pbuf, PRINTF_BUF, format, ap);
-	va_end(ap);
-	SerialDbg.print(pbuf);
+	const uint8_t offset = _stamp(stamp);
+	m_vsnprintf(pbuf + offset, PRINTF_BUF - offset, format, args);
+	if(!toJournal || Is_otg_vbus_high()) SerialDbg.print(pbuf);
+	if(toJournal) _post(pbuf);
 	_unlock();
 }
 
-// Печать в консоль и журнал возвращает число записанных байт
+// Принимает формат и аргументы, выводит строку в подключённую консоль.
+// Возвращаемого значения нет.
+void Journal::printf(const char *format, ...)
+{
+	va_list args;
+	va_start(args, format);
+	_vpost(Stamp::None, false, format, args);
+	va_end(args);
+}
+
+// Форматирует строку из format и аргументов без отметки времени.
+// Выводит её в консоль и журнал, значения не возвращает.
 void Journal::jprintf(const char *format, ...)
 {
-	if(!_lock()) return;
-	va_list ap;
-	va_start(ap, format);
-	m_vsnprintf(pbuf, PRINTF_BUF, format, ap);
-	va_end(ap);
-	if(Is_otg_vbus_high()) SerialDbg.print(pbuf);
-	_post(pbuf);
-	_unlock();
+	va_list args;
+	va_start(args, format);
+	_vpost(Stamp::None, true, format, args);
+	va_end(args);
 }
 
-// Дописывает пробел после времени. Вызывается под L1, который защищает pbuf.
+// Добавляет запрошенную отметку stamp и пробел в pbuf под замком L1.
+// Возвращает смещение текста записи, для Stamp::None возвращает ноль.
 uint8_t Journal::_stamp(Stamp stamp)
 {
+	if(stamp == Stamp::None) return 0;
 	uint8_t offset = 0;
 	if(stamp == Stamp::DateTime) {
 		NowDateToStr(pbuf);
@@ -223,32 +232,24 @@ uint8_t Journal::_stamp(Stamp stamp)
 	return offset;
 }
 
-// +Time, далее печать в консоль и журнал
+// Форматирует строку из format и аргументов с отметкой времени.
+// Выводит её в консоль и журнал, значения не возвращает.
 void Journal::jprintf_time(const char *format, ...)
 {
-	if(!_lock()) return;
-	const uint8_t offset = _stamp(Stamp::Time);
-	va_list ap;
-	va_start(ap, format);
-	m_vsnprintf(pbuf + offset, PRINTF_BUF - offset, format, ap);
-	va_end(ap);
-	if(Is_otg_vbus_high()) SerialDbg.print(pbuf);
-	_post(pbuf);
-	_unlock();
-}   
+	va_list args;
+	va_start(args, format);
+	_vpost(Stamp::Time, true, format, args);
+	va_end(args);
+}
 
-// +DateTime, далее печать в консоль и журнал
+// Форматирует строку из format и аргументов с датой и временем.
+// Выводит её в консоль и журнал, значения не возвращает.
 void Journal::jprintf_date(const char *format, ...)
 {
-	if(!_lock()) return;
-	const uint8_t offset = _stamp(Stamp::DateTime);
-	va_list ap;
-	va_start(ap, format);
-	m_vsnprintf(pbuf + offset, PRINTF_BUF - offset, format, ap);
-	va_end(ap);
-	if(Is_otg_vbus_high()) SerialDbg.print(pbuf);
-	_post(pbuf);
-	_unlock();
+	va_list args;
+	va_start(args, format);
+	_vpost(Stamp::DateTime, true, format, args);
+	va_end(args);
 }
 
 // Собирает одну запись в общем буфере. Оба этапа форматирования оставляют место для перевода строки.

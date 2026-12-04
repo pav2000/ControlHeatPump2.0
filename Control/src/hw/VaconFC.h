@@ -274,6 +274,7 @@ public:
   uint16_t nominal_power;							// Номинальная мощность двигателя Вт
 
  private:
+  int8_t settingFC(const char *var, char *ret, float x);
 #if VACON_MODEL == 20 && !defined(FC_ANALOG_CONTROL)
   int32_t faultMapLast; // -2: ещё не проверяли, -1: ошибка чтения, иначе значение ID 852
   bool check_fault_map();

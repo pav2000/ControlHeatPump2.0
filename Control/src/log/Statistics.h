@@ -37,7 +37,7 @@ STRCONST(format_datetime,  "%04d%02d%02d%02d%02d%02d");	// yyyymmddHHMMSS
 
 #define HISTORY_MAX_FIELD_LEN		6
 #define HISTORY_MAX_RECORD_LEN		(format_datetime_size + 1 + sizeof(HistorySetup) / sizeof(HistorySetup[0]) * HISTORY_MAX_FIELD_LEN)
-// Размер файла истории на год - HistoryFileSize() в RingChart.h (минутные записи и резерв на детализацию)
+// Размер файла истории на год - HistoryFileSize() в Charts.h (минутные записи и резерв на детализацию)
 
 #define MAX_INT32_VALUE 			2147483647
 #define MIN_INT32_VALUE 			-2147483647
@@ -101,7 +101,6 @@ public:
 	bool	HasYear(uint8_t what, uint16_t y) { return y > 2000 && y < 2065 && ((yearFiles[what] >> (y - 2001)) & 1); }   // what: 0 - статистика, 1 - история
 	void	Init(uint8_t newyear = 0);
 	void	Update();										// Обновить статистику, раз в период
-	void	UpdateEnergy();									// Обновить энергию и COP, вызывается часто
 	void	Reset();										// Сбросить накопленные промежуточные значения
 	int8_t	SaveStats(uint8_t newday);						// Записать статистику на SD
 	int8_t 	SaveHistory(uint8_t from_web);					// Записать буфер истории на SD

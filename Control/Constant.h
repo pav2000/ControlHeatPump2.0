@@ -27,9 +27,9 @@
 #include "src/util/DateTime.h"
 #include "src/hw/StepMotorPhase.h"
 #include "src/hw/GpioDirect.h"
-#include "src/core/ControlPolicy.h"
+#include "src/core/Errors.h"
 #include "src/core/Watchdog.h"     // карта GPBR, причины сброса
-#include "src/core/ControlTypes.h"   // MODE_COMP, RULE_HP, структуры ПИД
+#include "src/core/ClimateTypes.h"   // MODE_COMP, RULE_HP, структуры ПИД
 
 /*
  * Имена веб-параметров и прочие короткие строки.
@@ -52,13 +52,13 @@
 #endif
 
 // ---- ОПЦИИ КОМПИЛЯЦИИ ПРОЕКТА ----
-#define VERSION			"2.42" // График нагнетания и конденсации при отсутствии PCON
+#define VERSION			"2.44" // График нагнетания и конденсации при отсутствии PCON
 // Версия формата, которой прошивка ПИШЕТ настройки в I2C память.
 // Должна совпадать с версией каркаса, которым пишутся настройки (150): иначе Option.ver по
 // умолчанию неверен, первое сохранение на чистом контроллере печатает
 // "Converting settings to v.150 (was 147)", а get_CONST отдаёт в морду неверное число.
 //
-// НЕ ПУТАТЬ с SETTINGS_VER_NEW (SettingsLegacy.h). Это ПОРОГ: данные с
+// НЕ ПУТАТЬ с SETTINGS_VER_NEW (Settings.h). Это ПОРОГ: данные с
 // версией не ниже него разбираются новым читателем, всё что ниже - старым.
 // Порог остаётся 150 при росте VER_SAVE внутри нового каркаса: иначе
 // уже записанные файлы версий 150/151 попали бы в старый читатель. Несовместимое
@@ -98,12 +98,6 @@ STRCONST(HEADER_BIN,  "HP-SAVE-DATA");   // Заголовок (начало) ф
 #ifndef HISTORY_DETAIL_DURATION
 #define HISTORY_DETAIL_DURATION	300		// Сколько секунд окно держится после включения и после выключения компрессора
 #endif
-#ifndef CHART_POINT                         // Можно определить себе специальный размер графика в своем конфиге 
-#define CHART_POINT       300               // Максимальное число точек графика, одна точка это 2 байта * число графиков  //300 - работает
-#endif
-#ifndef ADC_PRESCAL
-#define ADC_PRESCAL       2					// ADCClock = MCK / ( (PRESCAL+1) * 2 )
-#endif
 
 // Инверсия выходов драйвера ЭРВ как ЗНАЧЕНИЕ, а не условная компиляция:
 // драйвер StepMotor.cpp - отдельная единица трансляции и Config.h не видит,
@@ -130,13 +124,7 @@ const uint16_t  defaultPort=80;
 #define SETBIT0(b,f)  (b&=~(1<<(f)))                         // установка бита в 0
 
 // ---- SPI ----
-// Карта памяти
-#define SD_REPEAT         3                 // Число попыток чтения карты, открытия файлов, при неудаче переход на работу без карты
-
 // чип W5200 (точнее любой используемый чип)
-#ifndef W5200_THREAD
-#define W5200_THREAD      3                 // Число потоков для сетевого чипа w5200 допустимо 1-4 потока, на 4 скорее всего не хватить места в оперативке
-#endif
 #define W5200_NUM_PING    4                 // Число попыток пинга до определения потери связи
 #define W5200_TIME_PING   1000              // мсек Время между попытками пинга (если не удача)
 #define W5200_MAX_LEN     2048 //=W5100.SSIZE // Максимальная длина буфера, определяется W5200 не более 2048 байт
@@ -186,9 +174,6 @@ const uint16_t  defaultPort=80;
 #define MODBUS_PORT_SPEED    9600           // Скорость порта куда прицеплен инвертор и счетчик
 #define MODBUS_PORT_CONFIG   SERIAL_8N1     // Конфигурация порта куда прицеплен инвертор и счетчик
 #define MODBUS_TIME_WAIT     2000           // Время ожидания захвата мютекса для modbus мсек
-#ifndef MODBUS_TIME_TRANSMISION
-#define MODBUS_TIME_TRANSMISION 4           // пауза перед чтением обратно после modbus.write, x10 мс (api_modbus); на обмен с устройствами не влияет
-#endif
 #endif
 
 // Глобальные параметры инвертора инвертора на Modbus зависят от компрессора!!!!!!!!!
@@ -227,9 +212,8 @@ const uint16_t  defaultPort=80;
 #endif
 #define TIME_WEB_SERVER   2                // мсек. Период опроса web servera
 #define TIME_CONTROL      (10*1000)        // мсек. Период управления тепловым насосом (цикл управления в режиме Гистерезис)
-#define TIME_EEV          (1*1000)         // мсек. Период задачи vUpdateEEV в переходных состояниях ТН
+#define TIME_EEV          (1*1000)         // Пауза задачи ЭРВ в переходных состояниях и резервный период ПИД (мс)
 #define TIME_EEV_BEFORE_PID (4*1000)       // мсек.
-#define TIME_COMMAND      500              // мсек. Период разбора команд управления ТН (скорее пауза перед обработкой команды)
 #define TIME_I2C_UPDATE   (60*60)*1000     // мсек. Время обновления внутренних часов по I2С часам (если конечно нужно)
 #define TIME_MESSAGE_TEMP 300			   // 1/10 секунды, Проверка граничных температур для уведомлений
 #define TIME_LED_OK       1500             // Период мигания светодиода при ОК (мсек)
@@ -258,8 +242,6 @@ const uint16_t  defaultPort=80;
 #define TIME_BEEP_KEY_SAFENET 400          // мсек, длинный: взведён safeNetwork
 #define cDELAY_START_MESSAGE 60            // Задержка (сек) после старта на отправку сообщений
 #define UPDATE_HP_WAIT_PERIOD 5000			// Период вызова vUpdate во время ожидания или ошибки, мсек
-#define NO_POWER_ON_DELAY_CNT 10			// Задержка включения после появления питани, *TIME_READ_SENSOR
-#define HTTP_REQ_TIMEOUT   2000				// ms
 // ---- I2C ----
 // Микросхема памяти выбирается в Config.h ОДНИМ макросом из трёх, там же
 // написано, какие чипы поддерживаются и чем отличаются. Здесь из этого выбора
@@ -391,7 +373,7 @@ const uint16_t  defaultPort=80;
 // CRC расписания. Занять его можно будет, когда откат на них перестанет
 // рассматриваться.
 #define NEW_HDR_SIZE      8      // от начала блока до первой записи
-#define NEW_OFS_VER       3      // смещение байта версии, см. SettingsLegacy.h
+#define NEW_OFS_VER       3      // смещение байта версии, см. Settings.h
 #define NEW_OFS_VERLEGACY 4      // занятое смещение, писать только 0
 
 #define NTAG_END          0
@@ -423,11 +405,6 @@ const uint16_t  defaultPort=80;
 // Константы фаз лежат в StepMotorPhase.h: их нужно видеть и модулю
 // StepMotorPhase.cpp, который Constant.h включить не может.
 
-#ifndef DEFAULT_RULE_EEV
-	#define DEFAULT_RULE_EEV   0			  // Формула по умолчанию
-	#define DEFAULT_FREON_TYPE 0 			  // Типа фрона по умолчанию
-	#define DEFAULT_OVERHEAT   400			  // Перегрев по умолчанию (сотые градуса)
-#endif
 #define EEV_MAX_INT_PID		    1             // Максимальный вклад интегральной составляющей в шагах
 
 #define EEV_START_POS_LOW_TEMP	1000		// Нижняя граница температура для установки позиции при старте, в стотых
@@ -665,7 +642,7 @@ STRCONST(eev_SPF, "SPF");               // флаг стартовой пози�
 STRCONST(eev_SPHZ, "SPHZ");             // старт по частоте: шагов на герц, отопление и охлаждение (сотые доли)
 STRCONST(eev_SPHZB, "SPHZB");           // старт по частоте: шагов на герц, ГВС (сотые доли)
 
-// Описание имен параметров MQTT для функций get_paramMQTT set_paramMQTT
+// Имена параметров реестра MQTT и Народного мониторинга
 STRCONST(mqtt_USE_TS, "USE_TS");              // флаг использования ThingSpeak - формат передачи для клиента
 STRCONST(mqtt_USE_MQTT, "USE_MQTT");          // флаг использования MQTT
 STRCONST(mqtt_BIG_MQTT, "BIG_MQTT");          // флаг отправки ДОПОЛНИТЕЛЬНЫХ данных на MQTT
@@ -690,7 +667,7 @@ STRCONST(mqtt_LOGIN_NARMON, "LOGIN_NARMON");  // логин сервера на�
 STRCONST(mqtt_PASSWORD_NARMON, "PASSWORD_NARMON");// пароль сервера народного мониторинга
 STRCONST(mqtt_ID_NARMON, "ID_NARMON");        // Идентификатор клиента на MQTT сервере
 
-// Описание имен параметров SDM счетчика для функций get_paramSDM ("get_SDM"), set_paramSDM ("set_SDM")
+// Имена параметров реестра счётчика SDM
 STRCONST(sdm_NAME, "NAME");                // Имя счетчика
 STRCONST(sdm_NOTE, "NOTE");                // Описание счетчика
 STRCONST(sdm_MAX_VOLTAGE, "MAXV");  // Контроль напряжения максимум
@@ -711,7 +688,7 @@ STRCONST(prof_NAME_PROFILE, "NAME");   // Имя профиля до 10 русс
 STRCONST(prof_ENABLE_PROFILE, "ENABLE"); // разрешение использовать в списке
 STRCONST(prof_NOTE_PROFILE, "NOTE");   // описание профиля
 
-// Описание имен параметров уведомлений для функций set_messageSetting get_messageSetting
+// Имена параметров реестра уведомлений
 STRCONST(mess_MAIL, "MAIL");                  // флаг уведомления скидывать на почту
 STRCONST(mess_MAIL_AUTH, "MAIL_AUTH");        // флаг необходимости авторизации на почтовом сервере
 STRCONST(mess_MAIL_INFO, "MAIL_INFO");        // флаг необходимости добавления в письмо информации о состоянии ТН
@@ -792,7 +769,6 @@ STRCONST(net_RES_W5200, "NSLR");        // Время регулярного с�
 STRCONST(net_PASS, "PASS");             // Использование паролей (флаг)
 STRCONST(net_PASSUSER, "PASSUSER");     // Пароль пользователя 
 STRCONST(net_PASSADMIN, "PASSADMIN");   // Пароль администратора  
-STRCONST(net_SIZE_PACKET, "SIZE");      // размер пакета
 STRCONST(net_INIT_W5200, "INIT");       // Контроль связи с чипом раз 10 сек.: самотест регистров W5500 (netChipSelfTest)
 STRCONST(net_PORT, "PORT");             // Port веб сервера
 STRCONST(net_PING_ADR, "PING");         // адрес для пинга
@@ -819,7 +795,7 @@ STRCONST(fc_ANALOG, "AN");                     // Флаг аналоговог�
 STRCONST(fc_DAC, "DAC");                       // Получение текущего значения ЦАП
 STRCONST(fc_LEVEL0, "L0");                     // Уровень частоты 0 в отсчетах ЦАП
 STRCONST(fc_LEVEL100, "L100");                 // Уровень частоты 100% в  отсчетах ЦАП
-STRCONST(fc_LEVELOFF, "LOFF");                 // Минимальная мощность при котором инвертор отключается (ограничение минимальной мощности)
+STRCONST(fc_LEVELOFF, "LOFF");                 // Историческое поле Omron, не участвует в расчёте ЦАП
 STRCONST(fc_BLOCK, "BLOCK");                   // флаг глобальная ошибка инвертора - работа инвертора запрещена блокировку можно сбросить установив в 0
 STRCONST(fc_ERROR, "ERROR");                   // Получить код ошибки
 STRCONST(fc_UPTIME, "UPTIME");                 // Время обновления алгоритма пид регулятора (мсек) Основной цикл управления
@@ -1016,6 +992,13 @@ enum TYPE_COMMAND
   pPROG_FC,                      // 10 Первоначальное программирование частотного преобразователя
   pEND14                         // Обязательно должен быть последним, добавляем ПЕРЕД!!!
 };
+
+// Принимает код команды ТН, в том числе из очереди.
+// Возвращает true для команд, которые требуют запретить нагрев котлом.
+inline constexpr bool CommandBlocksHeating(uint8_t command)
+{
+    return command == pSTOP || command == pRESET || command == pWAIT || command == pREPEAT;
+}
 
 static const char * const hp_commands_names[] = {"EMPTY", "START", "AUTOSTART", "STOP", "RESET", "RESTART", "REPEAT", "SAVE", "WAIT", "RESUME", "PROG_FC", "UNKNOWN"};
 static_assert(sizeof(hp_commands_names) / sizeof(hp_commands_names[0]) == pEND14 + 1, "имя на каждую команду и UNKNOWN последним");

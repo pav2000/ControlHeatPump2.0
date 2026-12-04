@@ -81,7 +81,6 @@ private:
 	friend class HeatPump;
 	int8_t save_locked(void);
 	int8_t read_region(uint32_t &base, uint16_t &len);
-	int8_t check_crc16_eeprom(uint32_t base, uint16_t len);
 	void fix_loaded(Scheduler_Data *d, bool lost);	// Привести прочитанные данные к нынешним пределам (обрезка, активный календарь)
 	uint8_t current_hour;
 	int16_t current_change; // -10,00..+10,00

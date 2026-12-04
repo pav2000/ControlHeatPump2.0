@@ -138,68 +138,21 @@ void _dtoa(char *outstr, int val, int precision)
     dptoa(outstr, val, precision);
 }
 
-// ---- float в *char в строку ДОБАВЛЯЕТСЯ значение экономим место и скорость и стек ----
+// Дописывает val с precision дробными знаками в строку outstr.
+// Возвращает количество добавленных байтов без завершающего нуля.
 uint8_t _ftoa(char *outstr, float val, unsigned char precision)
 {
-    while(*outstr) outstr++;
-	char *instr = outstr;
-
-	// compute the rounding factor and fractional multiplier
-	float roundingFactor = 0.5f;
-	unsigned long mult = 1;
-	unsigned char padding = precision;
-	while(precision--) {
-		roundingFactor /= 10.0f;
-		mult *= 10;
-	}
-	if(val < 0.0f){
-		*outstr++ = '-';
-		val = -val;
-	}
-	val += roundingFactor;
-	outstr += i10toa((long)val, outstr, 0);
-	if(padding > 0) {
-		*(outstr++) = '.';
-		outstr += i10toa((val - (long)val) * mult, outstr, padding);
-	}
-	return outstr - instr;
+	char *end = outstr + m_strlen(outstr);
+	ftoa(end, val, precision);
+	return m_strlen(end);
 }
 
-//int в *char в строку ДОБАВЛЯЕТСЯ значение экономим место и скорость и стек radix=10
-char* _itoa( int value, char *string)
+// Дописывает целое value в десятичном формате в строку string.
+// Возвращает указатель на начало исходной строки.
+char* _itoa(int value, char *string)
 {
-	char *ret = string;
-    while(*string) string++;
-
-	char *pbuffer = string;
-	unsigned char	negative = 0;
-
-	if (value < 0) {
-		negative = 1;
-		value = -value;
-	}
-
-	/* This builds the string back to front ... */
-	do {
-		*(pbuffer++) = '0' + value % 10;
-		value /= 10;
-	} while (value > 0);
-
-	if (negative)
-		*(pbuffer++) = '-';
-
-	*(pbuffer) = '\0';
-
-	/* ... now we reverse it (could do it recursively but will
-	 * conserve the stack space) */
-	uint32_t len = (pbuffer - string);
-	for (uint32_t i = 0; i < len / 2; i++) {
-		char j = string[i];
-		string[i] = string[len-i-1];
-		string[len-i-1] = j;
-	}
-
-	return ret; 
+	m_itoa((unsigned long)value, string + m_strlen(string), 10, 0);
+	return string;
 }
 
 // Сборка float из двух 16-битных слов, как их отдаёт Modbus: первым идёт
@@ -369,16 +322,6 @@ int base64_enc_len(int plainLen) {
   return (n + 2 - ((n + 2) % 3)) / 3 * 4;
 }
 
-int base64_dec_len(char * input, int inputLen) {
-  int i = 0;
-  int numEq = 0;
-  for(i = inputLen - 1; input[i] == '='; i--) {
-    numEq++;
-  }
-
-  return ((6 * inputLen) / 8) - numEq;
-}
-
 inline void a3_to_a4(unsigned char * a4, unsigned char * a3) {
   a4[0] = (a3[0] & 0xfc) >> 2;
   a4[1] = ((a3[0] & 0x03) << 4) + ((a3[1] & 0xf0) >> 4);
@@ -453,7 +396,7 @@ uint16_t calc_crc16(unsigned char * pcBlock, unsigned short len, uint16_t crc)
     return crc;
 }
 
-// Не static: функцию зовут другие единицы трансляции (HeatPumpSettings, MQTT, Nextion,
+// Не static: функцию зовут другие единицы трансляции (Settings, MQTT, Nextion,
 // Profile, Scheduler и др.), всего 14 вызовов.
 uint16_t _crc16(uint16_t crc, uint8_t a)
 {

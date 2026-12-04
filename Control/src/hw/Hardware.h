@@ -27,15 +27,14 @@
 #include <extEEPROM.h>                      // тип объекта eepromI2C
 #include <DS3232.h>                         // tmElements_t, часы реального времени по I2C
 #include <rtc_clock.h>                      // работа со встроенными часами  Это основные часы!!!
-#include "../core/DriveError.h"
+#include "../core/Errors.h"
 #include <ModbusMaster.h>                   // Используется МОДИФИЦИРОВАННАЯ либа ModbusMaster https://github.com/4-20ma/ModbusMaster
 #include "StepMotor.h" 
 #include "../core/Profile.h"
 #include "../net/MQTT.h"
 #include "BusOneWire.h"
-#include "../core/Safety.h"                 // биты состояния реле fR_Status* 
-#include "../core/EEVSettingsCheck.h"
-#include "../core/EEVHybrid.h"             // биты флагов ЭРВ (гибрид, старт по частоте), настройки гибрида
+#include "../core/Protections.h"                 // биты состояния реле fR_Status*
+#include "EEV.h"
 #include <stddef.h>                         // offsetof для проверок формата EEPROM
 
 #include "../core/Device.h"   // общие флаги датчиков и часы
@@ -218,7 +217,7 @@ private:
 // ---------------------------------------------------------------------------
 // ---- И С П О Л Н И Т Е Л Ь Н Ы Е   У С Т Р О Й С Т В А ----
 // ---------------------------------------------------------------------------
-// Биты состояния реле по источникам (fR_Status*) - в Safety.h
+// Биты состояния реле по источникам (fR_Status*) - в Protections.h
 
 class devRelay : public Device
 {
@@ -487,6 +486,17 @@ uint16_t maxPower;                      // максимальная мощнос
 	#define SDM_MEASURE_MODE     0xf920        // (2 слова 4 байта формат HEX) Measurement mode Data Format:Hex 0001:mode 1(total = import) 0002:mode 2 (total = import + export)(default) 0003:mode 3 (total = import - export)
 #endif
 
+// Измерения SDM, доступные в API и телеметрии.
+enum class SdmReading : uint8_t {
+	Voltage,     // Напряжение, В.
+	Current,     // Ток, А.
+	Power,       // Активная мощность, Вт.
+	Energy,      // Накопленная активная энергия, кВт·ч.
+	PowerFactor, // Коэффициент мощности.
+	Phase,       // Угол фазы, градусы.
+	Frequency    // Частота сети, Гц.
+};
+
 class devSDM
 {
    public:  
@@ -505,8 +515,9 @@ class devSDM
 
       boolean uplinkSDM();                             // Проверить связь со счетчиком (связь действительно проверяется - чтение регистра скорости счетчика)
       boolean progConnect();                           // перепрограммировать счетчик на требуемые параметры связи SDM_SPEED SDM_MODBUS_ADR c DEFAULT_SDM_SPEED DEFAULT_SDM_MODBUS_ADR
-      char* get_paramSDM(char *var, char *ret);        // Получить параметр SDM в виде строки
-      boolean set_paramSDM(char *var,char *c);         // Установить параметр SDM из строки
+      // Записывает показание reading в buf в принятом текстовом формате.
+      // Возвращает false при отсутствии связи для показаний, требующих её проверки.
+      bool formatReading(SdmReading reading, char *buf);
       
       uint8_t  *get_save_addr(void) { return (uint8_t *)&settingSDM; } // Адрес структуры сохранения
       uint16_t  get_save_size(void) { return sizeof(settingSDM); } // Размер структуры сохранения
@@ -570,6 +581,9 @@ private:
     // Возвращает тип результата и исходный байт причины.
     ModbusResult transact(const char *who, uint8_t id, MB_FUNC func, uint16_t cmd,
                     uint16_t num, uint16_t *rx = NULL, const uint16_t *tx = NULL);
+    template<unsigned Count, typename Value, typename Decode>
+    ModbusResult readRegs(const char *who, uint8_t id, MB_FUNC func, uint16_t cmd,
+                          Value *ret, bool clearOnFailure, Decode decode);
     // Переменные
     int8_t flags;                           // Флаги
     InverterLink link;                      // Транспортные сбои и время последнего ответа инвертора
@@ -636,6 +650,7 @@ byte writeEEPROM_I2C(unsigned long addr, byte *values, unsigned int nBytes);
 // Локальный статус EEPROM при истечении ожидания блокировки I²C.
 constexpr byte EEPROM_I2C_LOCK_TIMEOUT = 7;
 byte readEEPROM_I2C(unsigned long addr, byte *values, unsigned int nBytes);
+int8_t check_crc16_eeprom(uint32_t addr, uint16_t size); // Проверка данных настроек и расписания в EEPROM.
 
 // Modbus - управление инвертором. Определён в Control.ino, конструктора нет.
 extern devModbus Modbus;

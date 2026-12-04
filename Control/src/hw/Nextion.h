@@ -47,6 +47,14 @@ private:
   uint8_t  flags;
   uint8_t  input_delay;							// Delay for * NEXTION_READ ms
   void    getTargetTemp(char *rstr);			// Получить целевую температуру
+  void    updateMainPage();
+  void    updateNetworkPage();
+  void    updateSystemPage();
+  void    updateSchemePage();
+  void    updateHeatPage();
+  void    updateBoilerPage();
+  void    updateInfoPage();
+  void    updateProfilePage();
   void    StatusLine();
 };
 

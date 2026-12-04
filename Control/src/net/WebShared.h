@@ -24,6 +24,10 @@
 #include "SdFat.h"   // SdFile и fname_t: заголовок обязан быть самодостаточным
 #include "../util/Util.h"   // SpiReadStat (spiTestRun)
 
+// Точки входа FreeRTOS для главного и дополнительных веб-потоков.
+void vWeb0(void *);
+void vWebWorker(void *arg);
+
 // Разделитель записей в ответе ajax
 #define ADD_WEBDELIM(str) strcat(str, WEBDELIM)
 
@@ -93,7 +97,9 @@ void          spiTestRun(SpiTest *t, uint8_t *buf, uint16_t chunk);
 void     api_text_cat(char *buf, uint16_t cap, const char *sect, const char *name);
 
 // Генерируемые файлы и выгрузки. Определены в WebFiles.cpp.
-void     get_txtState(uint8_t thread, boolean header);
+class sensorTemp;
+void     appendReportTemperature(char *buf, sensorTemp &sensor, bool wide, bool web);
+void     get_txtState(uint8_t thread);
 void     get_txtJournal(uint8_t thread);
 void     get_txtSettings(uint8_t thread);
 void     get_csvChart(uint8_t thread);

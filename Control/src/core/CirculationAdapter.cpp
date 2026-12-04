@@ -65,11 +65,11 @@ void HeatPump::circulationRelayChanged(uint8_t relay, bool on)
     circulation.path(pumpOn, route, now);
 }
 
-// Без аргументов оценивает действующие источники циркуляции при текущем питании.
+// Без аргументов оценивает действующие источники циркуляции по состоянию ТН.
 // Возвращает необходимость удержания выходного насоса, реле не переключает.
 bool HeatPump::circulationMustHold()
 {
-    return !NO_Power && circulation.hold(GetTickCount(),
+    return circulation.hold(GetTickCount(),
                                        is_compressor_on(), (get_modWork() & pDEFROST) != 0);
 }
 bool HeatPump::circulationRouteAllowed()
@@ -116,7 +116,7 @@ bool HeatPump::heatingCirculationReady()
     const uint32_t delay = uint32_t(CircuitPreparationSeconds(Option.delayOnPump, flow.enabled, BASE_TIME_READ, TIME_READ_SENSOR)) * 1000;
     const uint32_t now = GetTickCount();
     return !circulation.dhwPending && circulation.prepared(now, delay) &&
-           flow.issue(now, BASE_TIME_READ * 1000UL + 2 * TIME_READ_SENSOR) == CircuitFlowIssue::None;
+           flow.issue(now, CircuitFlowMaxAgeMs(BASE_TIME_READ, TIME_READ_SENSOR)) == CircuitFlowIssue::None;
 }
 
 // Без аргументов обновляет окно прокачки, снимает паузный нагрев по его границе
@@ -138,7 +138,7 @@ void HeatPump::serviceCirculation()
     if(!circulation.compressorTail(now) && !compressorInputRemaining()) circulation.compressorStopped = false;
     circulationRelayChanged(PUMP_OUT, dRelay[PUMP_OUT].get_Relay());
     const bool pause = startPump && !heatStopped && get_State() == pWORK_HP && !activeError.code &&
-                       get_modeHouse() != pOFF && get_modWork() == pOFF && !comp && !onBoiler && !NO_Power && !circulation.dhwPending;
+                       get_modeHouse() != pOFF && get_modWork() == pOFF && !comp && !onBoiler && !circulation.dhwPending;
     const bool oldWindow = circulation.plan.enabled && circulation.plan.open;
     const uint32_t oldPhase = circulation.plan.phase;
     circulation.plan.step(now, pause, Option.workPump, Option.pausePump);
@@ -152,10 +152,12 @@ void HeatPump::serviceCirculation()
     applyCirculation();
 }
 
+// Без аргументов проверяет компрессор и остаток выбега входного насоса.
+// Возвращает необходимость удержания, при разморозке удержание отключено.
 bool HeatPump::compressorInputMustHold()
 {
     if(get_modWork() & pDEFROST) return false;
-    return !NO_Power && (is_compressor_on() || compressorInputRemaining());
+    return is_compressor_on() || compressorInputRemaining();
 }
 uint32_t HeatPump::compressorInputRemaining()
 {

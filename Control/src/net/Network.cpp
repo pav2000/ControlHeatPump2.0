@@ -18,6 +18,7 @@
 
 #include <Dns.h>
 
+#include "../hw/Board.h"
 #include "Network.h"      // объявления этого модуля: транспорт, server1, Udp
 #include "../core/HeatPump.h"     // HP - настройки сети и флаги
 #include "WebShared.h"    // Socket[], fABORT_SOCK
@@ -333,9 +334,87 @@ void socketInfoApi(ApiOut *o)
 	api_putc(o, ']');
 }
 // ---- Сторож сетевого чипа ----
+// ---- Сторож сетевого чипа W5500 ----
+// Чип дважды замолкал (ping и ARP не отвечали) при живом PHY: светодиоды линка мигали, а проверка «бит LINK раз в минуту» ничего не
+// видела. Теперь раз в NETCHIP_TEST_S секунд читаются регистры чипа и сверяются со снимком, снятым сразу после успешной инициализации
+// (initW5200). Расхождение - сброс и инициализация заново. Решения - чистые функции, проверяются на хосте (tests/test_errorcodes.cpp).
+struct NetChipRegs {
+	uint8_t version;      // VERSIONR: у W5500 всегда 4; 0x00/0xFF - чип не отвечает или шина мусорит
+	uint8_t mode;         // MR
+	uint8_t phy;          // PHYCFGR, бит 0 - линк
+	uint8_t mac[6];       // SHAR
+	uint8_t ip[4];        // SIPR
+	uint8_t gw[4];        // GAR
+	uint8_t mask[4];      // SUBR
+};
+enum NETCHIP_FAULT : uint8_t {
+	NCF_NONE = 0, // Отклонения отсутствуют.
+	NCF_VERSION,          // версия не та: чип не отвечает или чтение испорчено
+	NCF_MODE,             // регистр режима изменился
+	NCF_MAC,              // MAC не тот
+	NCF_IP,               // IP не тот (в том числе 0.0.0.0 после сброса чипа в значения по умолчанию)
+	NCF_GATEWAY, // Изменился адрес шлюза.
+	NCF_MASK, // Изменилась маска подсети.
+	NCF_LINK,             // нет линка (кабель)
+	NCF_NOINIT,           // чип ещё ни разу не был успешно инициализирован (снимка нет)
+	NCF_PING              // не прошёл ping внешнего хоста (4 попытки подряд уже были): подтверждён сразу
+};
+#define NETCHIP_FAILS      2      // расхождений подряд до сброса (кроме NCF_PING)
+#define NETCHIP_MIN_GAP_S  30     // не чаще одного сброса за это время
+#define NETCHIP_MANY       5      // столько сбросов за NETCHIP_WINDOW_S - «много»: однократное уведомление, пауза растёт
+#define NETCHIP_SLOW_GAP_S 300    // пауза между сбросами, когда их «много»
+#define NETCHIP_WINDOW_S   3600 // Окно подсчёта восстановлений, с.
+// Состояние наблюдения за серией сбоев и восстановлений W5500.
+struct NetChipWatch {
+	uint8_t  fails;           // расхождений подряд
+	uint8_t  recoveries;      // сбросов в текущем окне
+	bool     warned;          // уведомление в этом окне уже было
+	bool     ever;            // сброс уже был
+	uint32_t last_recover_s;  // момент последнего сброса
+	uint32_t window_start_s;  // начало окна подсчёта сбросов
+};
+enum NETCHIP_ACTION : uint8_t {
+	NCA_NONE,          // Восстановление пока не требуется.
+	NCA_RECOVER,       // Переинициализировать чип.
+	NCA_RECOVER_NOTIFY // Переинициализировать чип и предупредить о серии отказов.
+};
+// Сбрасывает счётчики и отметки наблюдателя w.
+// Значение не возвращает, регистры W5500 не меняет.
+static inline void NetChip_Init(NetChipWatch *w) { w->fails = 0; w->recoveries = 0; w->warned = false; w->ever = false; w->last_recover_s = 0; w->window_start_s = 0; }
+
+// Сравнивает полученные регистры got со снимком base. Возвращает первую обнаруженную причину или NCF_NONE.
+static NETCHIP_FAULT NetChip_Check(const NetChipRegs &got, const NetChipRegs &base)
+{
+	if(got.version != base.version) return NCF_VERSION;
+	if(got.mode != base.mode) return NCF_MODE;
+	if(memcmp(got.mac, base.mac, sizeof(got.mac))) return NCF_MAC;
+	if(memcmp(got.ip, base.ip, sizeof(got.ip))) return NCF_IP;
+	if(memcmp(got.gw, base.gw, sizeof(got.gw))) return NCF_GATEWAY;
+	if(memcmp(got.mask, base.mask, sizeof(got.mask))) return NCF_MASK;
+	if(!(got.phy & 0x01)) return NCF_LINK;
+	return NCF_NONE;
+}
+
+// Учитывает причину fault в состоянии w на монотонной секунде now_s. Возвращает действие по восстановлению сети.
+static NETCHIP_ACTION NetChip_Decide(NetChipWatch *w, NETCHIP_FAULT fault, uint32_t now_s)
+{
+	if(fault == NCF_NONE) { w->fails = 0; return NCA_NONE; }
+	if(w->fails < 255) w->fails++;
+	if(w->fails < (fault == NCF_PING ? 1 : NETCHIP_FAILS)) return NCA_NONE;
+	if(!w->ever || (uint32_t)(now_s - w->window_start_s) >= NETCHIP_WINDOW_S) {    // новое окно подсчёта
+		w->window_start_s = now_s; w->recoveries = 0; w->warned = false;
+	}
+	const uint32_t gap = w->recoveries >= NETCHIP_MANY ? NETCHIP_SLOW_GAP_S : NETCHIP_MIN_GAP_S;
+	if(w->ever && (uint32_t)(now_s - w->last_recover_s) < gap) return NCA_NONE;     // рано: расхождения копятся, сброс будет позже
+	w->fails = 0; w->ever = true; w->last_recover_s = now_s;
+	if(w->recoveries < 255) w->recoveries++;
+	if(w->recoveries >= NETCHIP_MANY && !w->warned) { w->warned = true; return NCA_RECOVER_NOTIFY; }
+	return NCA_RECOVER;
+}
+
 // Чип W5500 дважды замолкал при живом PHY. Проверка «бит LINK раз в минуту» этого не видела. Теперь раз в NETCHIP_TEST_S секунд
 // читаются регистры (версия, режим, MAC, IP, шлюз, маска, PHY) и сверяются со снимком, снятым в конце initW5200. Решение - NetChip_Decide
-// (ControlPolicy, с тестами). Чтение идёт ПОД замком сети: прежняя проверка читала PHYCFGR без замка и могла вклиниться в чужую транзакцию.
+// (проверяется на хосте). Чтение идёт ПОД замком сети: прежняя проверка читала PHYCFGR без замка и могла вклиниться в чужую транзакцию.
 #if defined(W5500_ETHERNET_SHIELD)
 static NetChipRegs   netBase;                       // снимок после последней успешной инициализации
 static bool          netBaseOk = false;
@@ -668,6 +747,8 @@ void beginWeb(uint16_t port)
 
 // Пингование сервера
 ICMPPing ping(W5200_SOCK_SYS, (uint16_t)random(0, 255));
+// Проверяет настроенный адрес пинга, аргументов нет.
+// Возвращает результат проверки и передаёт неудачу наблюдателю сети.
 boolean pingServer()
 {
 	IPAddress ip;
@@ -690,10 +771,8 @@ boolean pingServer()
 		journal.jprintf_time("Ping[%d] %d.%d.%d.%d: %s (%d)\n", echoReply.data.seq, ip[0], ip[1], ip[2], ip[3],
 		                     detail, echoReply.status);
 	}
-	if(!HP.NO_Power) {
-		Diag.num_resPing++;
-		netChipPingFailed(); // Сторож учитывает паузу между переинициализациями.
-	}
+	Diag.num_resPing++;
+	netChipPingFailed(); // Сторож учитывает паузу между переинициализациями.
 	return false;
 }
 
@@ -716,96 +795,6 @@ void pingW5200(boolean f)
 #if defined(W5500_ETHERNET_SHIELD)
 	if(netBaseOk) netBase.mode = W5100.readMR();       // режим изменён законно: снимок для самотеста обновляется
 #endif
-}
-
-// Посылает HTTP GET для request на server из MAIN_WEB_TASK.
-// fget_value: 0 — без тела, 1 — тело в outBuf потока, 2 — число после '=', 3 — проверить «Ok».
-// Возвращает результат выбранного режима. Коды отказа не больше -2000000000.
-int Send_HTTP_Request(const char *server, const char *request, uint8_t fget_value)
-{
-	if(server == NULL || request == NULL) return -2000000004;
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {   // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
-		return -2000000000;
-	}
-	EthernetClient tTCP;
-	int ret = 0;
-	bool locked = true;    // замок сети у нас в руках; в цикле ожидания он отпускается и может не вернуться
-	const uint16_t port = 80;
-	if(DBG_ON(DBG_WFULL)) journal.jprintf_time("HTTP: GET, длина пути %u\n", (unsigned)strlen(request));
-	uint8_t *buffer = (uint8_t *) Socket[MAIN_WEB_TASK].outBuf + sizeof(Socket[MAIN_WEB_TASK].outBuf)/2;
-	IPAddress ip(0, 0, 0, 0);
-	if(check_address((char*)server, ip) == 0) {
-		ret = -2000000002;
-	} else {
-		if(!tTCP.connect(ip, port, W5200_SOCK_SYS)) {
-			ret = -2000000003;
-		} else {
-			strcpy((char*)buffer, http_get_str1);
-			strcpy((char*)buffer + sizeof(http_get_str1)-1, request);
-			strcat((char*)buffer + sizeof(http_get_str1)-1, http_get_str2);
-			strcat((char*)buffer + sizeof(http_get_str1)-1 + sizeof(http_get_str2)-1, server);
-			strcat((char*)buffer + sizeof(http_get_str1)-1 + sizeof(http_get_str2)-1, http_get_str3);
-			const size_t requestSize = strlen((char*)buffer);
-			if(tTCP.write(buffer, requestSize) != requestSize) {
-				ret = -2000000011;
-			} else {
-				ret = -2000000001;
-				int timeout = HTTP_REQ_TIMEOUT / 20;
-				while(timeout-- > 0) { // ожидание ответа
-					SemaphoreGive(xWebThreadSemaphore);
-					_delay(20);
-					if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS)) == pdFALSE) { locked = false; break; } // SEM-OK: замок не вернули - дальше locked закрывает и stop(), и Give
-					if(tTCP.available()) {
-						ret = 0;
-						break;
-					}
-				}
-				if(ret == 0) { // Ответ получен, формат: "str=x"
-					buffer = (uint8_t *) Socket[MAIN_WEB_TASK].outBuf;
-					if(tTCP.read(buffer, sizeof(http_key_ok1)-1) == sizeof(http_key_ok1)-1) {
-						if(memcmp(buffer, &http_key_ok1, sizeof(http_key_ok1)-1) == 0) {
-							if(tTCP.read(buffer, 3 + sizeof(http_key_ok2)-1) == 3 + sizeof(http_key_ok2)-1) { // HTTP/
-								if(memcmp(buffer + 3, &http_key_ok2, sizeof(http_key_ok2)-1) == 0) {	// 200 OK
-									if(fget_value == 0) {
-										ret = 0;
-									} else {
-										int datasize = tTCP.available();
-										if(datasize > (int)sizeof(Socket[MAIN_WEB_TASK].outBuf) - 1) datasize = sizeof(Socket[MAIN_WEB_TASK].outBuf) - 1;   // -1: место под терминатор
-										if(tTCP.read(buffer, datasize) == datasize) {
-											buffer[datasize] = '\0';   // дальше strstr/strchr/%s: без терминатора они читали за буфер
-											buffer = (uint8_t*)strstr((char*)buffer, WEB_HEADER_END);
-											if(buffer) {
-												buffer += sizeof(WEB_HEADER_END)-1;
-												if(fget_value == 1)	{
-													memmove((uint8_t*)Socket[MAIN_WEB_TASK].outBuf, buffer, datasize - (buffer - (uint8_t*)Socket[MAIN_WEB_TASK].outBuf));   // buffer лежит внутри outBuf: области перекрываются
-													ret = 0;
-												} else {
-													if(fget_value == 2) {
-														char *p = strchr((char*)buffer, '=');
-														if(p != NULL) {
-															ret = atoi(p + 1);
-														} else ret = -2000000009;
-													} else { // 3
-														ret = (buffer[0] & ~0x20) == 'O' && (buffer[1] & ~0x20) == 'K'; // 'Ok'?
-													}
-												}
-											} else ret = -2000000010;
-										} else ret = -2000000012;
-									}
-								} else {
-									ret = -2000000008;
-								}
-							} else ret = -2000000007;
-						} else ret = -2000000006;
-					} else ret = -2000000005;
-				}
-			}
-			if(locked) tTCP.stop();   // без замка сокет закроет checkSockStatus: SPI сейчас не наша
-		}
-	}
-	if(locked) SemaphoreGive(xWebThreadSemaphore);   // отдавать чужой замок нельзя: assert ядра остановит контроллер
-	if(DBG_ON(DBG_WFULL)) journal.jprintf_time("HTTP: результат GET %d\n", ret);
-	return ret;
 }
 
 // ---------------------------------------------------------------------------

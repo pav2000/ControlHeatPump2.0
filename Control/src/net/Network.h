@@ -33,7 +33,7 @@
 #include "../../Constant.h"
 #include "../hw/GpioDirect.h"
 #include "mini-printf.h"   // MINI_PRINTF_FMT - проверка форматов компилятором
-#include "NetLayout.h"      // NL_MODE_*, раскладка буферов сокетов
+#include <utility/NetLayout.h>      // NL_MODE_*, раскладка буферов сокетов
 // Если mini-printf.h взят из копии БЕЗ этого макроса (например из sketchbook,
 // который не выровняли), собираем без проверки форматов - но собираем. Иначе
 // IDE выдаёт три десятка ошибок на ровном месте, что уже случилось.
@@ -76,13 +76,14 @@ boolean   parseIPAddress(const char *str, char sep, IPAddress &ip);
 char     *IPAddress2String(IPAddress &ip);
 void     ShowSockRegisters(uint8_t s);
 void     checkSockStatus();               // сторож зависших сокетов, зовётся из Control.ino
-// ---- Сторож сетевого чипа (решения NetChip_* находятся в ControlPolicy) ----
+// ---- Сторож сетевого чипа (решения NetChip_* находятся в Network.cpp) ----
 enum class NetworkResetCause : uint8_t { Settings, Timer, Power, Ping };
 void requestNetChipReset(NetworkResetCause cause); // Публикует запрос для Web0.
 bool serviceNetChipReset();                      // Выполняет готовый запрос из Web0.
 boolean  netChipReinit(boolean verbose, const char *reason);
 boolean  netChipReinitLocked(boolean verbose, const char *reason); // Замок сети принадлежит вызывающему
 void     netChipBaseline();               // снимок регистров после успешной инициализации; замок сети держит вызывающий
+#define NETCHIP_TEST_S     10     // период самотеста, секунд
 bool     netChipSelfTest();               // самотест чипа из vWeb0 раз в NETCHIP_TEST_S секунд; true - чип сброшен
 void     netChipPingFailed();             // ping внешнего хоста не прошёл: подтверждённая неисправность
 boolean  pingServer();                    // проверка связи пингом, там же

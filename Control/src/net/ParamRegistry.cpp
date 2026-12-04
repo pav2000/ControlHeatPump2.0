@@ -21,10 +21,10 @@
  * Правила этого файла: без static-переменных, без strtok, без malloc; все
  * буферы приходят от вызывающего. Числа разбираются и округляются через my_atof и rd.
  */
-#include "../core/ClimateContext.h"
+#include "../core/ClimateTypes.h"
 #include <string.h>
 #include <stdlib.h>     // atoi - номер перечисления в api_text
-#include "../core/DriveError.h"
+#include "../core/Errors.h"
 #include "ParamRegistry.h"
 #include "../util/Util.h"
 

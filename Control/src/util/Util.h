@@ -69,7 +69,6 @@ char *get_Schedule(uint32_t *sh);
 int base64_encode(char *output, char *input, int inputLen);
 int base64_decode(char *output, char *input, int inputLen);
 int base64_enc_len(int plainLen);
-int base64_dec_len(char *input, int inputLen);
 
 // ---- Util.cpp: CRC16 и сериализация ----
 uint16_t calc_crc16(unsigned char * pcBlock, unsigned short len, uint16_t crc = 0xFFFF);
@@ -156,7 +155,8 @@ enum class SettingsDataCause : uint8_t {
 	Length = 1, // Длина блока выходит за пределы буфера или области EEPROM.
 	Header,     // Заголовок отсутствует или версия несовместима.
 	Crc,        // Контрольная сумма блока не совпала.
-	Structure   // Повреждена последовательность записей или отсутствует END.
+	Structure,  // Повреждена последовательность записей или отсутствует END.
+	Drive       // Модель ПЧ по записи настроек определить невозможно или она чужая.
 };
 
 enum SettingsHead { SETHEAD_OK = 0, SETHEAD_EMPTY, SETHEAD_NEWER };

@@ -34,7 +34,6 @@
 #include "../core/HeatPump.h"     // HP - счётчик пишет в него мощность
 #include "ModbusLock.h"          // Modbus_LockRefused
 #include "../core/Rtos.h"         // xModbusSemaphore, _delay, TaskSuspendAll, Watchdog_AliveHere
-#include "../net/ParamRegistry.h" // таблица параметров веб-API (внизу файла)
 
 // ---- Счетчик SDM ----
 // Инициализация счетчика и проверка и если надо программирование
@@ -174,7 +173,8 @@ boolean devSDM::progConnect()
 	return true;
 }
 
-// Прочитать инфо с счетчика, group: 0 - основная (расчет мощности), 2 - через SDM_READ_PERIOD
+// Читает группу регистров счётчика: 0 для расчёта мощности, 2 для периодического опроса.
+// Обновляет показания и возвращает код результата опроса.
 int8_t devSDM::get_readState(uint8_t group)
 {
 #ifdef DEMO
@@ -182,9 +182,6 @@ int8_t devSDM::get_readState(uint8_t group)
 #endif
 	float tmp;
 	if(!GETBIT(flags,fSDM) || !GETBIT(flags,fSDMLink)
-#ifdef USE_UPS
-		|| HP.NO_Power
-#endif
 		) {   // Если нет счетчика или нет связи выходим
 		AcPower = 0.0f;
 		Voltage = 0.0f;
@@ -207,10 +204,6 @@ int8_t devSDM::get_readState(uint8_t group)
 		}
 		if(exchange.Succeeded()) break;
 xErr:
-#ifdef SPOWER
-		HP.sInput[SPOWER].Read(true);
-        if(HP.sInput[SPOWER].is_alarm()) return err;
-#endif
 		numErr++;                  // число ошибок чтение по Modbus
 		if(DBG_ON(DBG_SDM)) {
 			journal.jprintf_time("%s: чтение группы %u, тип %u, ответ 0x%02X, попытка %u/%u\n",
@@ -254,78 +247,6 @@ float devSDM::readDisplayRegister(uint16_t address, float demoValue)
 	Modbus.readInputRegistersFloat(SDM_MODBUS_ADR, address, &value);
 	return value;
 #endif
-}
-
-// Получить параметр счетчика в виде строки
-char* devSDM::get_paramSDM(char *var, char *ret)           
-{
-
-	if(strcmp(var,sdm_NAME)==0){         return strcat(ret,(char*)name);                                         }else      // Имя счетчика
-	if(strcmp(var,sdm_NOTE)==0){         return strcat(ret,(char*)note);                                         }else      // Описание счетчика
-	if(strcmp(var,sdm_ERRORS)==0){    	return _itoa(numErr,ret);				                                }else      // Ошибок modbus
-	if(strcmp(var,sdm_MAX_POWER)==0){    return _itoa(settingSDM.maxPower,ret);                                  }else      // максимальная мощность контроля мощности
-	if(strcmp(var,sdm_VOLTAGE)==0){ // Напряжение
-#if defined(SDM_MAX_VOLTAGE) || defined(SDM_MIN_VOLTAGE) || (SDM_READ_PERIOD > 0)
-		_ftoa(ret, Voltage, 2);
-#else
-		_ftoa(ret, readDisplayRegister(SDM_VOLTAGE, Voltage), 2);
-#endif
-		return ret;
-	}else
-	if(strcmp(var,sdm_CURRENT)==0){ // Ток
-		_ftoa(ret, readDisplayRegister(SDM_CURRENT), 3);
-		return ret;
-	}else
-	if(strcmp(var,sdm_ACPOWER)==0){// Активная мощность
-		_ftoa(ret,(float)AcPower, 2);
-		return ret;
-	}else
-	if(strcmp(var,sdm_ACENERGY)==0){ // Суммарная активная энергия
-		_ftoa(ret, readDisplayRegister(SDM_AC_ENERGY), 3);
-		return ret;
-	}else
-	if(strcmp(var,sdm_MAX_VOLTAGE)==0){
-#ifdef SDM_MAX_VOLTAGE
-		return _itoa(settingSDM.maxVoltage,ret);
-#else
-		return strcat(ret, "-");
-#endif
-	}else      // мах напряжение контроля напряжения
-	if(strcmp(var,sdm_MIN_VOLTAGE)==0){
-#ifdef SDM_MIN_VOLTAGE
-		return _itoa(settingSDM.minVoltage,ret);
-#else
-		return strcat(ret, "-");
-#endif
-	}else      // min напряжение контроля напряжения
-	if(strcmp(var,sdm_LINK)==0){         if (GETBIT(flags,fSDMLink)) return strcat(ret,(char*)cYes); else return strcat(ret,(char*)cNo);}       // Состояние связи со счетчиком
-	else {
-		if(GETBIT(flags,fSDMLink)) {
-		   if(strcmp(var,sdm_POW_FACTOR)==0){
-			   _ftoa(ret, readDisplayRegister(SDM_POW_FACTOR), 2);
-		   } else if(strcmp(var,sdm_PHASE)==0){
-			   _ftoa(ret, readDisplayRegister(SDM_PHASE), 2);
-		   } else if(strcmp(var,sdm_FREQ)==0){
-			   _ftoa(ret, readDisplayRegister(SDM_FREQUENCY, 50), 2);
-		   }
-	   }
-	   return ret;
-	}
-	return strcat(ret,(char*)cInvalid);
-}
-
-// Установить параметр счетчика в виде строки
-boolean devSDM::set_paramSDM(char *var, char *c)
-{
-	int32_t x = atoi(c);
-	if(strcmp(var,sdm_MAX_VOLTAGE)==0){   if ((x>=0)&&(x<=400)) {settingSDM.maxVoltage=(uint16_t)x;return true;} else  return false; }else      // мах напряжение контроля напряжения
-	if(strcmp(var,sdm_MIN_VOLTAGE)==0){   if ((x>=0)&&(x<=400)) {settingSDM.minVoltage=(uint16_t)x;return true;} else  return false; }else      // min напряжение контроля напряжения
-	if(strcmp(var, sdm_MAX_POWER) == 0) {       // максимальная мощность для контроля мощности
-		if((x >= 0) && (x <= 65535)) {
-			settingSDM.maxPower = (uint16_t) x;
-			return true;
-		} else return false;
-	} else return false;
 }
 
 // ---- MODBUS Устройство ----
@@ -443,63 +364,65 @@ bool devModbus::link_lost(bool running)
 // оставляет прежним. Расхождение сохранено как было - вызывающие обязаны
 // проверять возвращённый код ошибки, а не содержимое *ret.
 
-// Получить значение 2-x (Modbus function 0x04 Read Input Registers) регистров (4 байта) в виде float возвращает код ошибки данные кладутся в ret
+// Читает Count регистров cmd устройства id, декодирует слова через decode.
+// Возвращает исход обмена; при отказе очищает ret только по clearOnFailure.
+template<unsigned Count, typename Value, typename Decode>
+ModbusResult devModbus::readRegs(const char *who, uint8_t id, MB_FUNC func, uint16_t cmd,
+                                 Value *ret, bool clearOnFailure, Decode decode)
+{
+	uint16_t words[Count];
+	const auto result = transact(who, id, func, cmd, Count, words);
+	if(result.Succeeded()) *ret = decode(words);
+	else if(clearOnFailure) *ret = 0;
+	return result;
+}
+
+// Читает два входных регистра cmd устройства id как float, старшее слово первым.
+// Возвращает исход обмена; при отказе записывает 0 в ret.
 ModbusResult devModbus::readInputRegistersFloat(uint8_t id, uint16_t cmd, float *ret)
 {
-	uint16_t b[2];
-	const auto result = transact(__FUNCTION__, id, MB_READ_INPUT, cmd, 2, b);
-	if(result.Succeeded()) *ret = fromInt16ToFloat(b[0], b[1]);
-	else *ret = 0;
-	return result;
+	return readRegs<2>(__FUNCTION__, id, MB_READ_INPUT, cmd, ret, true,
+	                   [](const uint16_t *words) { return fromInt16ToFloat(words[0], words[1]); });
 }
 
-// Читает регистр cmd устройства id. При успехе пишет в ret, при отказе сохраняет ret. Возвращает исход обмена.
+// Читает входной регистр cmd устройства id.
+// Возвращает исход обмена; при отказе сохраняет ret.
 ModbusResult devModbus::readInputRegisters16(uint8_t id, uint16_t cmd, uint16_t *ret)
 {
-	uint16_t b;
-	const auto result = transact(__FUNCTION__, id, MB_READ_INPUT, cmd, 1, &b);
-	if(result.Succeeded()) *ret = b;
-	return result;
+	return readRegs<1>(__FUNCTION__, id, MB_READ_INPUT, cmd, ret, false,
+	                   [](const uint16_t *words) { return words[0]; });
 }
 
-// LITTLE-ENDIAN! 0x04
+// Читает два входных регистра cmd устройства id, младшее слово первым.
+// Возвращает исход обмена; при отказе сохраняет ret.
 ModbusResult devModbus::readInputRegisters32(uint8_t id, uint16_t cmd, uint32_t *ret)
 {
-	uint16_t b[2];
-	const auto result = transact(__FUNCTION__, id, MB_READ_INPUT, cmd, 2, b);
-	if(result.Succeeded()) *ret = ((uint32_t)b[1] << 16) | b[0];
-	return result;
+	return readRegs<2>(__FUNCTION__, id, MB_READ_INPUT, cmd, ret, false,
+	                   [](const uint16_t *words) { return ((uint32_t)words[1] << 16) | words[0]; });
 }
 
-// Получить значение регистра (2 байта) в виде целого  числа возвращает код ошибки данные кладутся в ret
+// Читает регистр хранения cmd устройства id.
+// Возвращает исход обмена; при отказе записывает 0 в ret.
 ModbusResult devModbus::readHoldingRegisters16(uint8_t id, uint16_t cmd, uint16_t *ret)
 {
-	uint16_t b;
-	const auto result = transact(__FUNCTION__, id, MB_READ_HOLDING, cmd, 1, &b);
-	if(result.Succeeded()) *ret = b;
-	else *ret = 0;
-	return result;
+	return readRegs<1>(__FUNCTION__, id, MB_READ_HOLDING, cmd, ret, true,
+	                   [](const uint16_t *words) { return words[0]; });
 }
 
-// Получить значение 2-x регистров (4 байта) в виде целого  числа возвращает код ошибки данные кладутся в ret
-// BIG-ENDIAN, в отличие от readInputRegisters32 - так отвечают приборы на этой функции.
+// Читает два регистра хранения cmd устройства id, старшее слово первым.
+// Возвращает исход обмена; при отказе записывает 0 в ret.
 ModbusResult devModbus::readHoldingRegisters32(uint8_t id, uint16_t cmd, uint32_t *ret)
 {
-	uint16_t b[2];
-	const auto result = transact(__FUNCTION__, id, MB_READ_HOLDING, cmd, 2, b);
-	if(result.Succeeded()) *ret = ((uint32_t)b[0] << 16) | b[1];
-	else *ret = 0;
-	return result;
+	return readRegs<2>(__FUNCTION__, id, MB_READ_HOLDING, cmd, ret, true,
+	                   [](const uint16_t *words) { return ((uint32_t)words[0] << 16) | words[1]; });
 }
 
-// Получить значение 2-x регистров (4 байта) в виде float возвращает код ошибки данные кладутся в ret
+// Читает два регистра хранения cmd устройства id как float, старшее слово первым.
+// Возвращает исход обмена; при отказе записывает 0 в ret.
 ModbusResult devModbus::readHoldingRegistersFloat(uint8_t id, uint16_t cmd, float *ret)
 {
-	uint16_t b[2];
-	const auto result = transact(__FUNCTION__, id, MB_READ_HOLDING, cmd, 2, b);
-	if(result.Succeeded()) *ret = fromInt16ToFloat(b[0], b[1]);
-	else *ret = 0;
-	return result;
+	return readRegs<2>(__FUNCTION__, id, MB_READ_HOLDING, cmd, ret, true,
+	                   [](const uint16_t *words) { return fromInt16ToFloat(words[0], words[1]); });
 }
 
 // Получить значение N регистров c cmd (2*N байта) МХ2 в виде целого  числа (uint16_t *buf) при ошибке возвращает err
@@ -569,55 +492,3 @@ ModbusResult devModbus::translateErr(ModbusMaster::Result frame)
 	default: return {ModbusKind::Local, frame.code};
 	}
 }
-
-#ifdef USE_ELECTROMETER_SDM
-// ---------------------------------------------------------------------------
-// Реестр параметров веб-API: электросчётчик SDM (sdm.*). Значения берутся тем же
-// get_paramSDM, что и раньше (часть из них читается по Modbus прямо в запросе),
-// число из текста приводится к JSON-числу; пусто или «-» - null (нет связи или
-// параметр отключён в сборке). Записываются только три порога.
-// ---------------------------------------------------------------------------
-enum { SD_NAME = 1, SD_NOTE, SD_ERR, SD_MAXP, SD_VOLT, SD_CURRENT, SD_ACPOWER, SD_ACENERGY, SD_MAXV, SD_MINV, SD_LINK, SD_PF, SD_PHASE, SD_FREQ };
-static const char *const sdmVar[] = { 0, sdm_NAME, sdm_NOTE, sdm_ERRORS, sdm_MAX_POWER, sdm_VOLTAGE, sdm_CURRENT, sdm_ACPOWER, sdm_ACENERGY,
-                                      sdm_MAX_VOLTAGE, sdm_MIN_VOLTAGE, sdm_LINK, sdm_POW_FACTOR, sdm_PHASE, sdm_FREQ };
-#define DA(nm, fl, kind, sc, hk, lo, hi) { nm, 0, (float)(lo), (float)(hi), 0, sc, PT_CALL, fl, kind, hk, 0 }
-static const ApiParam apiSdmTab[] = {
-	DA(sdm_NAME,        PF_RO, MK_TEXT, 1,   SD_NAME,     0, 0),
-	DA(sdm_NOTE,        PF_RO, MK_TEXT, 1,   SD_NOTE,     0, 0),
-	DA(sdm_ERRORS,      PF_RO, MK_INT,  1,   SD_ERR,      0, 0),
-	DA(sdm_MAX_POWER,   0,     MK_INT,  1,   SD_MAXP,     0, 30000),   // Вт, контроль мощности
-	DA(sdm_VOLTAGE,     PF_RO, MK_NUM,  100, SD_VOLT,     0, 0),
-	DA(sdm_CURRENT,     PF_RO, MK_NUM,  1000, SD_CURRENT, 0, 0),
-	DA(sdm_ACPOWER,     PF_RO, MK_NUM,  100, SD_ACPOWER,  0, 0),
-	DA(sdm_ACENERGY,    PF_RO, MK_NUM,  1000, SD_ACENERGY, 0, 0),
-	DA(sdm_MAX_VOLTAGE, 0,     MK_INT,  1,   SD_MAXV,     0, 400),     // В; null - контроль выключен в сборке
-	DA(sdm_MIN_VOLTAGE, 0,     MK_INT,  1,   SD_MINV,     0, 400),
-	DA(sdm_LINK,        PF_RO, MK_BOOL, 1,   SD_LINK,     0, 0),
-	DA(sdm_POW_FACTOR,  PF_RO, MK_NUM,  100, SD_PF,       0, 0),
-	DA(sdm_PHASE,       PF_RO, MK_NUM,  100, SD_PHASE,    0, 0),
-	DA(sdm_FREQ,        PF_RO, MK_NUM,  100, SD_FREQ,     0, 0),
-};
-static int api_get_sdm(uint8_t hook, uint8_t, ApiOut *o)
-{
-	char t[80]; t[0] = 0;                            // имя и описание - русский текст до 60 байт (noteSDM = 59 + 0)
-	if(hook < SD_NAME || hook > SD_FREQ) return AE_FAIL;
-	HP.dSDM.get_paramSDM((char*) sdmVar[hook], t);
-	switch(hook) {
-	case SD_NAME: case SD_NOTE: api_put_str(o, t); break;
-	case SD_LINK: api_put(o, !strcmp(t, cYes) ? "true" : "false"); break;
-	default: {                                       // число из текста; всё остальное - null
-		bool num = t[0] != 0 && strcmp(t, "-") != 0;
-		for(const char *c = t; *c && num; c++) if(!((*c >= '0' && *c <= '9') || *c == '.' || (*c == '-' && c == t))) num = false;
-		if(num) api_put(o, t); else api_put(o, "null"); }
-	}
-	return AE_OK;
-}
-static int api_set_sdm(uint8_t hook, uint8_t, const char *val)
-{
-	if(hook != SD_MAXP && hook != SD_MAXV && hook != SD_MINV) return AE_FAIL;
-	return HP.dSDM.set_paramSDM((char*) sdmVar[hook], (char*) val) ? AE_OK : AE_RANGE;   // границы уже проверило ядро
-}
-static const ApiOps apiOpsSdm = { 0, api_get_sdm, api_set_sdm, 0, 0, 0, 0, 0 };
-extern const ApiGroup ApiGrpSdm;
-const ApiGroup ApiGrpSdm = { "sdm", apiSdmTab, sizeof(apiSdmTab) / sizeof(apiSdmTab[0]), &apiOpsSdm };
-#endif

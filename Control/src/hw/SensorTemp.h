@@ -22,7 +22,7 @@
 #define DigitalTemp_h
 // Заголовок самодостаточен.
 #include "../core/Device.h"      // общие флаги датчиков и часы
-#include "../core/HeatingCircuit.h"
+#include "../core/Hydraulics.h"
 #include "BusOneWire.h"  // deviceOneWire - шина, с которой читает датчик
 #define STARTTEMP 32767  // Значение инициализации датчика температуры, по нему определяется первая итерация (сотые градуса)
 

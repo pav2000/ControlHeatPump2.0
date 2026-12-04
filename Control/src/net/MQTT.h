@@ -21,7 +21,7 @@
 // Заголовок самодостаточен.
 #include "../../Constant.h"
 #include <Ethernet.h>     // EthernetClient
-#include "../core/ServiceWarnings.h" // Итог цикла и счётчик отказов MQTT.
+#include "../core/Protections.h" // Итог цикла и счётчик отказов MQTT.
 #include <PubSubClient.h> // PubSubClient
 // ---------------------------------------------------------------------------
 // ---- Структура MQTT клиент ТН ----
@@ -109,8 +109,15 @@ class clientMQTT                              // Класс клиент MQTT
     void noteNarodMonSuccess();
     void updateState(boolean NM,TYPE_STATE_MQTT state){if(NM) stateNARMON=state;else stateMQTT=state;}  // Установка состояния соединения MQTT
 
-    // Установка параметров
-    char*   get_paramMQTT(char *var, char *ret);  // Получить параметр из строки по имени var, результат ДОБАВЛЯЕТСЯ в строку ret
+    // Возвращает идентификатор MQTT для корня топиков.
+    // Аргументов нет, строка принадлежит настройкам клиента.
+    const char *mqttId() const { return mqttSettintg.mqtt_id; }
+    // Возвращает имя канала ThingSpeak, хранимое в поле логина.
+    // Аргументов нет, строка принадлежит настройкам клиента.
+    const char *thingSpeakChannel() const { return mqttSettintg.mqtt_login; }
+    // Возвращает ключ публикации ThingSpeak из поля пароля.
+    // Аргументов нет, строка принадлежит настройкам клиента.
+    const char *thingSpeakKey() const { return mqttSettintg.mqtt_password; }
 
     void set_mqtt_serverIP(IPAddress x){mqttSettintg.mqtt_serverIP=x; }          // Установить IP Адрес сервера MQTT
     void set_narodMon_serverIP(IPAddress x){mqttSettintg.narodMon_serverIP=x; }  // Установить IP Адрес сервера народного мониторинга

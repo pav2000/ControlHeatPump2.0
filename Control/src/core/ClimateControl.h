@@ -19,9 +19,8 @@
 #define __CLIMATE_CONTROL_H__
 
 #include <stdint.h>
-#include "ControlTypes.h"   // MODE_COMP, RULE_HP, структуры ПИД
-#include "ErrorCatalog.h"
-#include "ControlPolicy.h"     // TYPE_RET_HP и коды ошибок
+#include "ClimateTypes.h"   // MODE_COMP, RULE_HP, структуры ПИД
+#include "Errors.h"
 
 /*
  * РЕШЕНИЕ об управлении компрессором в режимах отопления и охлаждения.
@@ -217,6 +216,13 @@ struct HeaterOnlyOut {
 	bool clear_urgent;    // цель достигнута: снять признак срочного нагрева
 };
 HeaterOnlyOut ClimateDecideHeaterOnlyBoiler(int16_t tboiler, int16_t target, int16_t dTemp, bool urgent, bool relay_on);
+
+// Запрос ТЭНа бойлера и действия, которые исполнитель выполняет перед новой командой реле.
+struct BoilerHeatRequest {
+    bool heat;        // Запрошено включение ТЭНа.
+    bool resetHeater; // Сначала снять прежнюю команду реле при выходе из режима «только ТЭН».
+    bool clearUrgent; // Снять признак срочного нагрева перед применением запроса.
+};
 
 /* Длительная обработка сальмонеллы (флаг fSalmonellaHold): после нагрева до target ТЭН поддерживает
  * температуру с гистерезисом 0.5 °C до конца цикла. Ниже target - греть; выше target + 0.5 - выключить;

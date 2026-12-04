@@ -19,8 +19,7 @@
 /*
  * Ядро теплового насоса: инициализация, состояния и ошибки, пуск и останов,
  * компрессор, разморозка, насосы и бойлер, расчёт целевых температур и ПИД,
- * главный цикл обновления vUpdate. Рядом - HeatPumpCharts, HeatPumpControl и
- * HeatPumpSettings.
+ * главный цикл обновления vUpdate. Рядом - HeatPumpControl и Settings. Графики в log/Charts.cpp.
  *
  * HeatPump.h тянет Constant.h, а с ним Config.h, поэтому все условия
  * конфигурации разрешаются так же, как в главной единице трансляции.
@@ -60,12 +59,12 @@ boolean  Charts_when_comp_on = false;
 #define COMPRESSOR_ON   { if(dFC.get_present()) dFC.start_FC(); else dRelay[RCOMP].set_ON(); startCompressor = Uptime_s(); }  // Включить компрессор в зависимости от наличия инвертора
 #define COMPRESSOR_OFF  { if(dFC.get_present()) dFC.stop_FC(); else dRelay[RCOMP].set_OFF(); set_stopCompressor(); } // Выключить компрессор в зависимости от наличия инвертора
 
-// Снимает все запросы с RCOMP, включая ручной. При управлении приводом по шине отправляет команду аварийного останова.
+// Снимает все запросы с RCOMP. У ПЧ с аналоговым управлением обнуляет ЦАП, а без RCOMP отправляет останов по шине.
 // Возвращает true, если останов отдан. Причину аварии регистрирует вызывающий код.
 bool HeatPump::compressor_emergency_off()
 {
 	dRelay[RCOMP].set_AllOFF();
-#if defined(DEMO) && defined(FC_USE_RCOMP)
+#if defined(FC_ANALOG_CONTROL) || (defined(DEMO) && defined(FC_USE_RCOMP))
 	if(dFC.get_present()) return dFC.stop_FC() == OK;
 #elif !defined(FC_USE_RCOMP)
 	if(dFC.get_present()) return dFC.emergency_stop() == OK;
@@ -73,43 +72,6 @@ bool HeatPump::compressor_emergency_off()
 	return true;
 }
 
-
-// Копирует в info метаданные одной аварии и при наличии text её строку не длиннее size.
-void HeatPump::copy_errorInfo(ErrorEventInfo &info, char *text, size_t size) const
-{
-	const uint32_t irq = irqSave();
-	info.code = activeError.code;
-	info.detail = info.code ? activeError.detail : ErrorDetail{};
-	if(info.code) {
-		memcpy(info.source, activeError.source, sizeof(info.source));
-		if(text && size) {
-			const size_t count = size < sizeof(activeError.text) ? size : sizeof(activeError.text);
-			memcpy(text, activeError.text, count);
-			text[count - 1] = '\0';
-			ErrorTrimUtf8(text);
-		}
-	} else {
-		info.source[0] = 0;
-		if(text && size) text[0] = 0;
-	}
-	irqRestore(irq);
-}
-
-// Заполняет event согласованным снимком метаданных и текста активной аварии.
-void HeatPump::get_errorEvent(ErrorEvent &event) const
-{
-	copy_errorInfo(event, event.text, sizeof(event.text));
-}
-
-// Возвращает согласованный снимок метаданных активной аварии; если text задан, копирует туда
-// её текст. Код и текст всегда от одной аварии - один захват. В отличие от get_errorEvent
-// не требует ErrorEvent (188 байт) на стеке вызывающего.
-ErrorEventInfo HeatPump::get_errorInfo(char *text, size_t size) const
-{
-	ErrorEventInfo info{};
-	copy_errorInfo(info, text, size);
-	return info;
-}
 
 // Формирует журнальную строку и, если задан, короткий текст оператора для события entry.
 // note/operatorText задают выходы; level, device, detail и meaning описывают событие.
@@ -157,21 +119,6 @@ static void formatEvent(char *note, size_t size, EventLevel level, const ErrorCa
 	if(operatorText) ErrorTrimUtf8(operatorText);
 }
 
-// Возвращает согласованный снимок предупреждения и при наличии буфера копирует в него текст.
-WarningRecord HeatPump::get_lastWarning(char *text, size_t size) const
-{
-	const uint32_t irq = irqSave();
-	const WarningRecord snapshot = lastWarning;
-	if(text && size) {
-		const size_t count = size < sizeof(lastWarningText) ? size : sizeof(lastWarningText);
-		memcpy(text, lastWarningText, count);
-		text[count - 1] = '\0';
-		ErrorTrimUtf8(text);
-	}
-	irqRestore(irq);
-	return snapshot;
-}
-
 // Регистрирует предупреждение по коду, устройству и причине.
 // detail заменяет описание, newEpisode разрешает повтор, consoleOnly оставляет вывод в консоли.
 void HeatPump::set_Warning(ErrorCatalog::Code code, const char *device, uint16_t cause,
@@ -186,8 +133,8 @@ void HeatPump::set_Warning(ErrorCatalog::Code code, const char *device, uint16_t
 
 	WarningRecord event{ErrorNumber(code), cause, rtcSAM3X8.unixtime(), {}, errorDetail};
 	strncpy(event.device, device, sizeof(event.device) - 1);
-	char line[sizeof(lastWarningText)]{};
-	char operatorText[sizeof(lastWarningText)]{};
+	char line[sizeof(lastWarning.text)]{};
+	char operatorText[sizeof(lastWarning.text)]{};
 	formatEvent(line, sizeof(line), EventLevel::Warning, entry, event.device, event.detail, detail,
 	            operatorText, sizeof(operatorText));
 	const uint32_t subject = event.Subject();
@@ -198,8 +145,8 @@ void HeatPump::set_Warning(ErrorCatalog::Code code, const char *device, uint16_t
 	                             warningEpisodes.Open(subject, newEpisode);
 	if(publish) {
 		if(safety) Notify_Remember(&safetyWarnings, subject, now);
-		lastWarning = event;
-		memcpy(lastWarningText, operatorText, sizeof(lastWarningText));
+		lastWarning.record = event;
+		memcpy(lastWarning.text, operatorText, sizeof(lastWarning.text));
 	}
 	irqRestore(irq);
 	if(!publish) return;
@@ -240,15 +187,16 @@ void HeatPump::revokeHeating(bool stop)
 	if(dRelay[RHEAT].get_present()) dRelay[RHEAT].set_AllOFF(true);
 }
 
-// Вызывается только после успешного запуска. STOP во время прокачки не может
-// быть снят запоздавшим завершением StartResume; внутренний configHP не мешает пуску.
+// Принимает поколение останова, зафиксированное при начале запуска ТН.
+// Снимает запрет нагрева после успешного пуска, если не было останова и нет запрещающей команды.
+// Возвращаемого значения нет, состояние меняется под запретом прерываний.
 void HeatPump::resumeHeating(uint32_t stopGeneration)
 {
 	const uint32_t irq = irqSave();
-	bool pending = command == pSTOP || command == pRESET || command == pWAIT || command == pREPEAT;
+	bool pending = CommandBlocksHeating(command);
 	for(uint8_t i = 0; i < cmdq.count; ++i) {
 		const uint8_t c = cmdq.cmd[CommandQueue_Index(&cmdq, i)];
-		pending |= c == pSTOP || c == pRESET || c == pWAIT || c == pREPEAT;
+		pending |= CommandBlocksHeating(c);
 	}
 	if(stopGeneration == heatStopGeneration && !pending && get_State() == pWORK_HP && !activeError.code) {
 		++heatGeneration;
@@ -433,7 +381,7 @@ void HeatPump::process_error(void)
 	const int8_t code = activeError.code;
 	irqRestore(irq);
 
-	// Решение принимает ControlPolicy, каталог хранит расшифровку кодов.
+	// Решение принимает Error_Decide, каталог хранит расшифровку кодов.
 	// Режим "не перезапускать после
 	// критических ошибок" приходит параметром, а не через препроцессор:
 	// иначе его ветка не собирается и не проверяется ничем.
@@ -450,13 +398,14 @@ void HeatPump::process_error(void)
 	if(get_State() == pSTARTING_HP) setState(pERROR_HP);   // Ошибка во время старта
 }
 
+// Инициализирует состояние контроллера и его устройств при запуске.
+// Аргументов и возвращаемого значения нет, начальные значения записываются в объект ТН.
 void HeatPump::initHeatPump()
 {
 #ifdef EEV_DEF
 	eevServiceIssuing = false;
 #endif
 	uint8_t i;
-	NO_Power = 0;
 	flags = 0;
 	eraseError();
 
@@ -488,9 +437,7 @@ void HeatPump::initHeatPump()
 	dSDM.initSDM();                                            // инициализация счетчика
 #endif
 	message.initMessage(MAIN_WEB_TASK);                        // Инициализация Уведомлений, параметр - номер потока сервера в котором идет отправка
-#ifdef MQTT
 	clMQTT.initMQTT(MAIN_WEB_TASK);                            // Инициализация MQTT, параметр - номер потока сервера в котором идет отправка
-#endif
 
 	// Графики в памяти
 	for(i = 0; i < sizeof(Charts) / sizeof(Charts[0]); i++)
@@ -1081,38 +1028,71 @@ sensorTemp *HeatPump::CheckSensors()
 	return NULL;
 }
 
+// Проверяет допуск по конфигурации и датчикам, при start также наличие оборудования.
+// Возвращает true при возможности продолжить пуск, при отказе может зарегистрировать аварию.
+bool HeatPump::checkStartConfiguration(bool start)
+{
+	// Настройки и датчики могли измениться, проверяем и при возобновлении.
+	if(!CheckAvailableWork())   // Нет работы для ТН - ничего не включено
+	{
+		setState(pOFF_HP);  // Еще ничего не сделали по этому сразу ставим состоение выключено
+		raise_Error(ErrorCatalog::Code::kCONFIG_NO_WORK, "StartResume");
+		return false;
+	}
+    if(get_State() != pSTARTING_HP) return false;            // Могли нажать кнопку стоп, выход из процесса запуска
+#ifdef EEV_DEF
+	if((!sADC[PEVA].get_present()) && (dEEV.get_ruleEEV() == TEVAOUT_PEVA))  //  Отсутвует датчик давления, и выбран алгоритм ЭРВ который его использует",
+	{
+		setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
+		raise_Error(ErrorCatalog::Code::kEEV_CONFIG, "StartResume");        // остановить по ошибке;
+		return false;
+	}
+#endif
+	{
+		sensorTemp *bad = CheckSensors();                   // нужный датчик отсутствует или не привязан
+		if(bad != NULL) {
+			setState(pOFF_HP);
+			journal.jprintf(" Sensor %s: not in config or no address!\n", bad->get_name());
+			raise_Error(ErrorCatalog::Code::kSENSOR_MISSING, bad->get_name());       // источник ошибки - имя датчика
+			return false;
+		}
+	}
+
+	// Наличие насосов и компрессора проверяется при полном пуске.
+	if(start)  // Команда старт
+	{
+		if(!dRelay[PUMP_OUT].get_present() || !dRelay[PUMP_IN].get_present()) {
+			setState(pOFF_HP);
+			raise_Error(ErrorCatalog::Code::kCONFIG_PUMP, "StartResume");
+			return false;
+		}
+		if((!dRelay[RCOMP].get_present()) && (!dFC.get_present()))   // отсутсвует компрессор, пользователь может изменить в процессе работы
+		{
+			setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
+			raise_Error(ErrorCatalog::Code::kCONFIG_COMPRESSOR, "StartResume");        // остановить по ошибке;
+			return false;
+		}
+	}
+	return true;
+}
+
 // ---- START/RESUME ----
-// Функция Запуска/Продолжения работы ТН - возвращает ок или код ошибки
-// Запускается ВСЕГДА отдельной задачей с приоритетом выше вебсервера
-// Параметр задает что делаем true-старт, false-возобновление
+// Запускает ТН при start=true или возобновляет работу при start=false.
+// При старте в выключенном интервале расписания переводит ТН в ожидание.
+// Выполняется задачей команд и меняет состояние ТН, значения не возвращает.
 void HeatPump::StartResume(boolean start)
 {
 	const uint32_t heatingStart = heatStopGeneration;
-#ifdef USE_UPS
-	if(NO_Power) {
-		NO_Power = 2; // Resume after
-xGoWait:
-		journal.jprintf(" Start task UpdateHP\n");
-		startWait = true;                    // Начало работы с ожидания=true;
-		setState(pWAIT_HP);
-		Wake_UpdateHP();
-		return;
-	}
-#endif
 	// Дана команда старт - но возможно надо переходить в ожидание
 	// Определяем что делать
 	int8_t profile = Schdlr.calc_active_profile();
 	if((profile != SCHDLR_NotActive) && (start)) { // расписание активно и дана команда
 		if(profile == SCHDLR_Profile_off) {
-#ifdef USE_UPS
-			goto xGoWait;
-#else
-		journal.jprintf(" Start task UpdateHP\n");
-		startWait = true;                    // Начало работы с ожидания=true;
-		setState(pWAIT_HP);
-		Wake_UpdateHP();
-		return;
-#endif			
+			journal.jprintf(" Start task UpdateHP\n");
+			startWait = true;                    // Начало работы с ожидания=true;
+			setState(pWAIT_HP);
+			Wake_UpdateHP();
+			return;
 		} else if(Scheduler_NeedProfileSwitch(profile, Prof.get_idProfile())) {
 			if(switch_profile(profile) < 0) journal.jprintf("Error load profile #%d\n", profile);
 		}
@@ -1163,54 +1143,7 @@ xGoWait:
 	onBoiler = false;                                      // Если true то идет нагрев бойлера
 	SETBIT0(flags, fHP_BoilerTogetherHeat);
 
-	// ---- 2.1 Проверка конфигурации, которые можно поменять из морды, по этому проверяем всегда ----
-	if(!CheckAvailableWork())   // Нет работы для ТН - ничего не включено
-	{
-		setState(pOFF_HP);  // Еще ничего не сделали по этому сразу ставим состоение выключено
-		raise_Error(ErrorCatalog::Code::kCONFIG_NO_WORK, __FUNCTION__);
-		return;
-	}
-    if(get_State() != pSTARTING_HP) return;            // Могли нажать кнопку стоп, выход из процесса запуска
-#ifdef EEV_DEF
-	if((!sADC[PEVA].get_present()) && (dEEV.get_ruleEEV() == TEVAOUT_PEVA))  //  Отсутвует датчик давления, и выбран алгоритм ЭРВ который его использует",
-	{
-		setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
-		raise_Error(ErrorCatalog::Code::kEEV_CONFIG, __FUNCTION__);        // остановить по ошибке;
-		return;
-	}
-#endif
-	{
-		sensorTemp *bad = CheckSensors();                   // нужный датчик отсутствует или не привязан
-		if(bad != NULL) {
-			setState(pOFF_HP);
-			journal.jprintf(" Sensor %s: not in config or no address!\n", bad->get_name());
-			raise_Error(ErrorCatalog::Code::kSENSOR_MISSING, bad->get_name());       // источник ошибки - имя датчика
-			return;
-		}
-	}
-
-	// ---- 2.2 Проверка конфигурации, которые определены конфигом (поменять нельзя), по этому проверяем один раз при страте ТН ----
-	if(start)  // Команда старт
-	{
-		if(!dRelay[PUMP_OUT].get_present())  // отсутсвует насос на конденсаторе, пользователь НЕ может изменить в процессе работы проверка при старте
-		{
-			setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
-			raise_Error(ErrorCatalog::Code::kCONFIG_PUMP, __FUNCTION__);        // остановить по ошибке;
-			return;
-		}
-		if(!dRelay[PUMP_IN].get_present())   // отсутсвует насос на испарителе, пользователь может изменить в процессе работы
-		{
-			setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
-			raise_Error(ErrorCatalog::Code::kCONFIG_PUMP, __FUNCTION__);        // остановить по ошибке;
-			return;
-		}
-		if((!dRelay[RCOMP].get_present()) && (!dFC.get_present()))   // отсутсвует компрессор, пользователь может изменить в процессе работы
-		{
-			setState(pOFF_HP);    // Еще ничего не сделали по этому сразу ставим состоение выключено
-			raise_Error(ErrorCatalog::Code::kCONFIG_COMPRESSOR, __FUNCTION__);        // остановить по ошибке;
-			return;
-		}
-	} //  if (start)  // Команда старт
+	if(!checkStartConfiguration(start)) return;
 
 	// ---- 3.  ПОДГОТОВКА ----
 
@@ -1365,14 +1298,13 @@ void HeatPump::finishSalmonella(const char *reason, bool completed)
 }
 
 // Рассчитывает запрос ТЭНа по текущему контексту ГВС, обновляет память догрева/обеззараживания.
-// Возвращает необходимость нагрева; resetHeater и clearUrgent передают действия исполнителю, реле не меняет.
-boolean HeatPump::boilerAddHeat(bool &resetHeater, bool &clearUrgent)
+// Аргументов нет. Возвращает запрос нагрева и предварительные действия, реле не меняет.
+BoilerHeatRequest HeatPump::boilerAddHeat()
 {
-	resetHeater = clearUrgent = false;
-	if(get_State() != pWORK_HP) return false; // работа ТЭНа бойлера разрешена если только работает ТН, в противном случае выкл
+	if(get_State() != pWORK_HP) return {}; // работа ТЭНа бойлера разрешена если только работает ТН, в противном случае выкл
 	if (!is_BoilerHeaterAllowed())  { // если переключение на ходу на резервный источник то сбросить догрев бойлера
 		flagRBOILER = false;
-		return false;
+		return {};
 	}
 	int16_t T = sTemp[TBOILER].get_Temp();
 	if((GETBIT(Prof.SaveON.flags, fBoilerON)) && (GETBIT(Prof.Boiler.flags, fSalmonella))) // Сальмонелла не взирая на расписание если включен бойлер (запрет ТЭНа на генераторе проверен выше)
@@ -1385,12 +1317,15 @@ boolean HeatPump::boilerAddHeat(bool &resetHeater, bool &clearUrgent)
 		}
 		if(onSalmonella) {   // Обеззараживание нужно
 			if(startSalmonella + SALMONELLA_TIME > Uptime_s()) { // Время цикла еще не исчерпано
-				if(T < SALMONELLA_TEMP) return true; // Включить обеззараживание
-				if(GETBIT(Prof.Boiler.flags, fSalmonellaHold)) return ClimateDecideSalmonellaHold(T, SALMONELLA_TEMP, dRelay[RBOILER].get_Relay()); // Длительная обработка: стабилизация температуры обеззараживания, гистерезис 0.5 градуса
-				else {  // Обычная обработка: только до достижения температуры и сразу выключение
-					finishSalmonella("Достигнута целевая температура, %.2d °C", true);
-					return false;
+				if(T < SALMONELLA_TEMP) return {true, false, false}; // Включить обеззараживание
+				if(GETBIT(Prof.Boiler.flags, fSalmonellaHold)) {
+					// Длительная обработка поддерживает температуру с гистерезисом 0,5 градуса.
+					const bool heat = ClimateDecideSalmonellaHold(T, SALMONELLA_TEMP, dRelay[RBOILER].get_Relay());
+					return {heat, false, false};
 				}
+				// Обычная обработка заканчивается при достижении цели.
+				finishSalmonella("Достигнута целевая температура, %.2d °C", true);
+				return {};
 			} else {  // Время вышло, выключаем, и идем дальше по алгоритму
 				finishSalmonella("Время цикла истекло, %.2d °C", true);
 			}
@@ -1400,31 +1335,30 @@ boolean HeatPump::boilerAddHeat(bool &resetHeater, bool &clearUrgent)
 	}
 
     const bool heaterOnly = is_boilerHeaterOnly();
-    resetHeater = heaterOnlyPrev && !heaterOnly; // Выход из «только ТЭН» начинает догрев с выключенного реле.
+    const bool resetHeater = heaterOnlyPrev && !heaterOnly; // Выход из «только ТЭН» начинает догрев с выключенного реле.
     if(resetHeater) flagRBOILER = false;
     heaterOnlyPrev = heaterOnly;
     const bool relayOn = !resetHeater && dRelay[RBOILER].get_Relay();
     const bool allowed = GETBIT(Prof.SaveON.flags, fBoilerON) && scheduleBoiler();
     if(heaterOnly) {
         flagRBOILER = false;
-        if(!allowed) return false;
+        if(!allowed) return {false, resetHeater, false};
         const HeaterOnlyOut h = ClimateDecideHeaterOnlyBoiler(T, get_boilerTempTarget(), Prof.Boiler.dTemp, HeatBoilerUrgently, relayOn);
-        clearUrgent = h.clear_urgent && HeatBoilerUrgently;
-        return h.heat;
+        return {h.heat, resetHeater, h.clear_urgent && HeatBoilerUrgently};
     }
-    if(!allowed) { flagRBOILER = false; return false; }
-    if(GETBIT(Prof.Boiler.flags, fTurboBoiler) && T < Prof.Boiler.tempRBOILER) return onBoiler;
-    if(!GETBIT(Prof.Boiler.flags, fAddHeating)) { flagRBOILER = false; return false; }
+    if(!allowed) { flagRBOILER = false; return {false, resetHeater, false}; }
+    if(GETBIT(Prof.Boiler.flags, fTurboBoiler) && T < Prof.Boiler.tempRBOILER) return {onBoiler, resetHeater, false};
+    if(!GETBIT(Prof.Boiler.flags, fAddHeating)) { flagRBOILER = false; return {false, resetHeater, false}; }
     const int16_t target = get_boilerTempTarget();
     if(!flagRBOILER && T < target - (HeatBoilerUrgently ? 10 : Prof.Boiler.dTemp)) {
         flagRBOILER = true; // Первый проход только запоминает запрос догрева.
-        return false;
+        return {false, resetHeater, false};
     }
-    if(!flagRBOILER || onBoiler) return false;
+    if(!flagRBOILER || onBoiler) return {false, resetHeater, false};
     const bool heat = T < target && (T >= Prof.Boiler.tempRBOILER - Prof.Boiler.dAddHeat ||
                                     relayOn || GETBIT(Prof.Boiler.flags, fAddHeatingForce));
     if(!heat) flagRBOILER = false;
-    return heat;
+    return {heat, resetHeater, false};
 }
 #endif
 
@@ -1447,19 +1381,18 @@ MODE_COMP  HeatPump::UpdateBoiler()
 {
 	if(boilerHeatBlocked()) return pCOMP_OFF;
 #ifdef RBOILER
-    bool resetHeater, clearUrgent;
-    const bool heat = boilerAddHeat(resetHeater, clearUrgent);
-    if(resetHeater) dRelay[RBOILER].set_OFF(); // До применения срочности и новой команды.
-    if(clearUrgent) set_HeatBoilerUrgently(false);
+    const BoilerHeatRequest request = boilerAddHeat();
+    if(request.resetHeater) dRelay[RBOILER].set_OFF(); // До применения срочности и новой команды.
+    if(request.clearUrgent) set_HeatBoilerUrgently(false);
     const bool stopped = get_State() == pOFF_HP || get_State() == pSTOPING_HP;
-    if(heat && !stopped) {
+    if(request.heat && !stopped) {
         if(is_BoilerHeaterAllowed()) {
             dRelay[RBOILER].set_ON();
             SETBIT0(flags, fHP_BoilerTogetherHeat);
         }
         if(!GETBIT(Prof.Boiler.flags, fTurboBoiler)) return pCOMP_OFF;
     } else {
-        if(heat) flagRBOILER = false;
+        if(request.heat) flagRBOILER = false;
         else if(dRelay[RBOILER].get_Relay()) set_HeatBoilerUrgently(false);
         dRelay[RBOILER].set_OFF();
     }
@@ -1759,105 +1692,6 @@ boolean HeatPump::check_compressor_pause()
 	return compressor_in_pause = false;
 }
 
-// Возвращает режим измерения PEVA и PCON для схемы этого профиля.
-MODE_HP HeatPump::pressureWorkMode()
-{
-	const MODE_HP mode = get_modWork() & ~pCONTINUE;
-	return is_heating() && (mode == pHEAT || mode == pBOILER) ? mode : pOFF;
-}
-
-// Принимает признаки свежести PEVA и PCON и регистрирует подтверждённую аварию.
-// Верхняя защита проверяется первой и обновляет допуск пуска даже при останове.
-// Включённая защита без привязанного датчика не контролирует контур: пуск не блокируется
-// (см. pressureAllowsStart), рассинхрон диагностируется одним предупреждением за эпизод.
-void HeatPump::checkPressureProtection(bool lowFresh, bool highFresh)
-{
-	const uint32_t now = GetTickCount();
-	constexpr uint32_t maxGapMs = 2 * TIME_READ_SENSOR; // Срок годности отсчёта давления.
-	const MODE_HP mode = pressureWorkMode();
-	const bool running = is_compressor_on();
-	if(PRESS_PROT_HIGH_ENABLED) {
-		// Статические флаги живут в задаче датчиков, состояние трогает одна задача.
-		static bool highMissingWarned; // Один $WARN на эпизод отсутствия PCON.
-		if(!sADC[PCON].get_present()) {
-			if(!highMissingWarned) {
-				highMissingWarned = true;
-				set_Warning(ErrorCatalog::Code::kSENSOR_MISSING, "PCON", 0,
-				            "Защита высокого давления включена, но датчик не привязан: контроль не работает", true);
-			}
-		} else {
-			highMissingWarned = false;
-			const int pressure = sADC[PCON].get_Value();
-			const bool valid = highFresh && (mode != pOFF || (!running && is_heating()));
-			const uint32_t irq = irqSave();
-			const bool trip = pressureProtection.ObserveHigh(now, running && mode != pOFF, valid, pressure,
-				PRESS_PROT_HIGH_CBAR, PRESS_PROT_HIGH_RECOVER_CBAR, PRESS_PROT_HIGH_CONFIRM_MS, maxGapMs);
-			irqRestore(irq);
-			if(trip) {
-				char detail[48];
-				m_snprintf(detail, sizeof(detail), "%.2d бар >= %.2d бар", pressure, PRESS_PROT_HIGH_CBAR);
-				raise_Error(ErrorCatalog::Code::kPRESS_PROT_HIGH, "PCON", {}, detail);
-				return;
-			}
-		}
-	}
-	if(PRESS_PROT_LOW_ENABLED) {
-		static bool lowMissingWarned; // Как у верхней защиты: один $WARN на эпизод.
-		if(!sADC[PEVA].get_present()) {
-			if(!lowMissingWarned) {
-				lowMissingWarned = true;
-				set_Warning(ErrorCatalog::Code::kSENSOR_MISSING, "PEVA", 0,
-				            "Защита низкого давления включена, но датчик не привязан: контроль не работает", true);
-			}
-		} else {
-			lowMissingWarned = false;
-			const bool confirmedRunning = running && (!dFC.get_present() || dFC.get_frequency() > 0);
-			const bool valid = lowFresh && (!dFC.get_present() || dFC.get_err() == OK);
-			const int pressure = sADC[PEVA].get_Value();
-			if(pressureProtection.ObserveLow(now, confirmedRunning ? mode : pOFF, get_startCompressor(), valid, pressure,
-			   PRESS_PROT_LOW_CBAR, PRESS_PROT_LOW_RECOVER_CBAR, PRESS_PROT_LOW_STABILIZE_MS,
-			   PRESS_PROT_LOW_CONFIRM_MS, maxGapMs)) {
-				char detail[48];
-				m_snprintf(detail, sizeof(detail), "%.2d бар <= %.2d бар", pressure, PRESS_PROT_LOW_CBAR);
-				raise_Error(ErrorCatalog::Code::kPRESS_PROT_LOW, "PEVA", {}, detail);
-			}
-		}
-	}
-}
-
-// Отказ выделения буфера настроенного канала отличается от намеренного
-// отсутствия датчика в конфигурации. Обязательность зависит от защит и ЭРВ.
-const char *HeatPump::failedRequiredPressureFilter()
-{
-	bool needSuctionPressure = PRESS_PROT_LOW_ENABLED;
-#ifdef EEV_DEF
-	const auto rule = dEEV.get_ruleEEV();
-	needSuctionPressure |= dEEV.get_present() && (rule == TEVAOUT_PEVA
-#ifdef TCOMPIN
-	                       || rule == TCOMPIN_PEVA
-#endif
-	                      );
-#endif
-	if(needSuctionPressure && sADC[PEVA].adcFilterFailed()) return sADC[PEVA].get_name();
-	if(PRESS_PROT_HIGH_ENABLED && sADC[PCON].adcFilterFailed()) return sADC[PCON].get_name();
-	return nullptr;
-}
-
-// Возвращает допуск пуска по состоянию фильтров и актуальному PCON.
-bool HeatPump::pressureAllowsStart()
-{
-	if(failedRequiredPressureFilter()) return false;
-	// Защита без привязанного датчика не может ни подтвердить, ни опровергнуть давление:
-	// блокировать пуск бессмысленно (ТН остановится насовсем), рассинхрон диагностирует
-	// checkPressureProtection().
-	if(!PRESS_PROT_HIGH_ENABLED || !sADC[PCON].get_present()) return true;
-	const uint32_t irq = irqSave();
-	const bool allowed = pressureProtection.CanStart(GetTickCount(), pressureWorkMode() != pOFF,
-	                                                  PRESS_PROT_HIGH_CBAR, 2 * TIME_READ_SENSOR);
-	irqRestore(irq);
-	return allowed;
-}
-
 // Попытка включить компрессор  с учетом всех защит КОНФИГУРАЦИЯ уже установлена
 // Вход режим работы ТН
 // Возможно компрессор уже включен и происходит только смена режима
@@ -1915,7 +1749,7 @@ bool HeatPump::checkCompressorFlows(bool starting)
 {
     bool allowed = true;
 #ifdef FLOW_CONTROL
-    const uint32_t maxAge = BASE_TIME_READ * 1000UL + 2 * TIME_READ_SENSOR;
+    const uint32_t maxAge = CircuitFlowMaxAgeMs(BASE_TIME_READ, TIME_READ_SENSOR);
     for(uint8_t i = 0; i < FNUMBER; ++i) {
         CircuitFlow flow = CircuitReadFlow(sFrequency[i]);
         CircuitFlowIssue issue = flow.issue(GetTickCount(), maxAge);
@@ -2108,125 +1942,6 @@ void HeatPump::finishBoilerDischarge(BoilerDischargeResult result, const char *r
 	              result == BoilerDischargeResult::Completed ? "Сброс тепла завершён" : "Сброс тепла прерван", reason);
 }
 
-// ---- РАЗМОРОЗКА ВОЗДУШНИКА ----
-// Все что касается разморозки воздушника. Функция работает следующим образом: пока не закончена разморозка из функции нет выхода, т.е. она автономна
-#ifdef DEFROST
-#define TEMP_NO_DEFROST    600   // температура выше которой разморозка не включается
-#define TEMP_STEAM_DEFROST 200   // температура ниже которой оттаиваем паром
-#define TEMP_END_DEFROST   1500  // температура окончания оттайки
-void HeatPump::defrost()
-{
-      if (get_State()==pOFF_HP) return;                                    // если ТН не работает то выходим
-      const char *defrostTimeout = nullptr;                                         // оттайка не закончилась за DEFROST_WAIT_MAX
-	      bool defrostInterrupted = false;
-      
-      #ifdef R4WAY            // Нет четырехходового - нет режима охлаждения
-  if (dRelay[R4WAY].get_Relay() == false) return;                          // режим охлаждения - размораживать не надо, у меня false это охлаждение.
-#else
- raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);return;                 // Четырех ходового нет разморозка не возможна - это косяк конфигурации
-      #endif
-         
-// Реализовано два алгоритма выбор по наличию SFROZEN
-#ifdef SFROZEN    // Алгоритм разморозки по датчику  SFROZEN             
-      if (sInput[SFROZEN].get_Input()==SFROZEN_OFF) {startDefrost=0;return;  }    // размораживать не надо - датчик говорит что все ок
-      
-      // организация задержки перед включением
-      if (startDefrost==0) startDefrost=xTaskGetTickCount();               // первое срабатывание датчика - запоминаем время (тики)
-      if (!Defrost_DelayPassed(xTaskGetTickCount(), startDefrost, Option.delayDefrostOn))  return; //  Еще рано размораживать
-      // придется размораживать
-	       journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Начата оттайка по датчику обмерзания");
-       Switch_R4WAY(true);  // охлаждение
-       
-       compressorON();                                                 // включить компрессор на холод
-      
-      // ПОТОЛОК ОЖИДАНИЯ. До нарезки сна залипший датчик приводил к перезагрузке
-      // по молчанию задачи через 120 с - грубо, но заметно. Теперь пауза
-      // отмечается, и без потолка это было бы молчаливое вечное ожидание
-      // с компрессором в режиме оттайки. DEFROST_WAIT_MAX задаёт предел.
-      for(uint16_t w = 0; sInput[SFROZEN].get_Input()!=SFROZEN_OFF; w++)   // ждем оттаивания
-      {
-        if(w >= DEFROST_WAIT_MAX / 10) { defrostTimeout = "Истекло ожидание датчика обмерзания"; break; }
-      Watchdog_SleepHere(10*1000);                              // Задержка на 10 сек
-        journal.jprintf(" Wait process defrost . . .\n"); 
-	        if(get_State() == pOFF_HP || get_State() == pSTARTING_HP || get_State() == pSTOPING_HP) {
-	          defrostInterrupted = true;
-	          break;
-	        }
-      }
-#else          // Алгоритм разморозки по температуре
-  if (sTemp[TOUT].get_Temp()>TEMP_NO_DEFROST) return;                      // Если температура на улице выше TEMP_NO_DEFROST ТН не обмерзает
-  if ((is_compressor_on()) && (Uptime_s()-startCompressor<15*60)) return;   // компрессор работает, но прошло менее 15 минут - размораживать не надо
-  if (sTemp[TEVAIN].get_Temp()-sTemp[TOUT].get_Temp()>-1200) {startDefrost=0;return;  }   // размораживать не надо - условие не наступило
-  journal.jprintf("Next step, defrost . . .\n");
-  // организация задержки перед включением
-  if (startDefrost==0) startDefrost=xTaskGetTickCount();                    // первое срабатывание датчика - запоминаем время (тики)// Наступило условие, средняя температура испарителя ниже воздуха, более чем 15С - запоминаем время (тики)
-  if (!Defrost_DelayPassed(xTaskGetTickCount(), startDefrost, Option.delayDefrostOn))  return;  // Еще рано размораживать
-	  journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Начата оттайка по температуре испарителя");
-	 // Дальше в зависимости от работает компрессор или нет - это главное условие
-	  if (is_compressor_on())
-	  {
-	    if (dRelay[R4WAY].get_Relay() == true) // Если четырехходовой стоит на тепло - Главный вариант
-	    {
-	    	// Компрессор работает и 4-х ходовой стоит на тепле то хитро переключаем 4-х ходовой в положение холод
-	    	compressorOFF();
-		    if (sTemp[TOUT].get_Temp()<=TEMP_STEAM_DEFROST)                        // Если температура на улице ниже или равна TEMP_STEAM_DEFROST то оттаиваем паром
-			     {
-			      dRelay[PUMP_IN].set_OFF();                                        // выключаем вентилятор
-			     }
-		    }
-	    else  {
-			raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);
-			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: ошибка конфигурации");
-			return;
-	    }           // ХА ХА  Работаем на охлаждение но при этом требуется разморозка - Это косяк Карл, но до сюда не доедит
-	  	
-	  }
-	  else  // Компрессор не работает - тяжелый случай все делаем руками
-	  {
-	   dRelay[R4WAY].set_OFF();                                                       // переключаем 4ходовик на оттайку
-	   _delay(1*1000);   // WDT-OK: одиночная секундная пауза развязки реле, не цикл
-	   dRelay[PUMP_OUT].set_OFF();                                                   // Включение насоса выходного контура
-		 if (sTemp[TOUT].get_Temp()>TEMP_STEAM_DEFROST)                              // Если температура на улице ниже или равна TEMP_STEAM_DEFROST то оттаиваем паром 	
-		 {
-		  dRelay[PUMP_IN].set_ON();                                                  // включаем вентилятор
-		 }
-	      compressorON();                                                    // включить компрессор на разморозку
-	  } // Компрессор не работает
-	
-	 // ТН в нужном состоянии надо только ждать 
-	 // ПОТОЛОК ОЖИДАНИЯ, та же причина, что и у цикла по датчику обмерзания выше.
-	 for(uint16_t w = 0; sTemp[TEVAOUT].get_Temp()<TEMP_END_DEFROST; w++)   // Ждем оттаивания, поднятия температуры выхода испарителя. Испаритель и конденсатор меняются местами?
-		{
-		  if(w >= DEFROST_WAIT_MAX / 10) { defrostTimeout = "Истекло ожидание конца разморозки горячим газом"; break; }
-		  Watchdog_SleepHere(10*1000);                                                      // Задержка на 10 сек
-		  journal.jprintf(" Wait process HEAT GAS defrost . . .\n");
-			  if(activeError.code || get_State() == pOFF_HP || get_State() == pSTARTING_HP || get_State() == pSTOPING_HP) {
-				  defrostInterrupted = true;
-				  break;
-			  }
-		}
-#endif // #ifdef SFROZEN 
-    // Завершение
-	if(defrostTimeout) {                                                     // залипший датчик или неисправный испаритель: оттайки по кругу не нужны
-		if(++defrostFails >= DEFROST_FAILS_MAX) {
-			compressorOFF();
-			journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
-			raise_Error(ErrorCatalog::Code::kDEFROST_TIMEOUT, "DEFROST", {}, defrostTimeout);                         // останов ТН
-			return;
-		}
-		log_Event(ErrorCatalog::Code::kDEFROST_TIMEOUT, "DEFROST", {}, defrostTimeout);
-	} else defrostFails = 0;                                                 // оттайка прошла - счёт неудач заново
-	compressorOFF();                                                         // выключить компрессор   Пока пусть будет так, в дальнейшем надо доработать
-	Watchdog_SleepHere(Option.delayDefrostOff*1000);                                     // Задержка путь стекут остатки воды    
-	// Таймаут уже зарегистрирован как отклонение или авария.
-	if(defrostTimeout)
-		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "Оттайка прервана: %s", defrostTimeout);
-	else
-		journal.event(Journal::Stamp::Time, "HP", "DEFROST", "%s",
-		              defrostInterrupted || activeError.code ? "Оттайка прервана" : "Оттайка завершена");
-     
-}
-#endif
 
 // ОБРАБОТЧИК КОМАНД УПРАВЛЕНИЯ ТН
 // Послать команду на управление ТН

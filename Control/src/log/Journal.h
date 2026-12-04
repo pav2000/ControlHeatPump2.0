@@ -55,13 +55,18 @@ class Journal :public Print
 {
 public:
  // SemaphoreHandle_t xJournalSemaphore;                    // Семафор Journal
-  enum class Stamp : uint8_t { Time, DateTime };
+  // Отметка перед текстом записи журнала.
+  enum class Stamp : uint8_t {
+    Time,     // Только время.
+    DateTime, // Дата и время.
+    None,     // Без отметки времени.
+  };
   void Init();                                            // Инициализация
   // MINI_PRINTF_FMT - проверка форматных строк компилятором. У метода класса
   // первым аргументом идёт this, поэтому номера сдвинуты: формат второй,
   // переменная часть третья.
   void printf(const char *format, ...) MINI_PRINTF_FMT(2, 3);                  // Печать только в консоль
-  void jprintf(const char *format, ...) MINI_PRINTF_FMT(2, 3);                 // Печать в консоль и журнал возвращает число записанных байт
+  void jprintf(const char *format, ...) MINI_PRINTF_FMT(2, 3);                 // Печать в консоль и журнал
   void jprintf_time(const char *format, ...) MINI_PRINTF_FMT(2, 3);			// +Time, далее печать в консоль и журнал
   void jprintf_date(const char *format, ...) MINI_PRINTF_FMT(2, 3);			// +DateTime, далее печать в консоль и журнал
   // Пишет событие с отметкой времени и завершает строку.
@@ -89,12 +94,12 @@ private:
   uint8_t _stamp(Stamp stamp);                           // Начало текста после отметки времени в pbuf
   uint16_t _take(uint8_t *chunk, bool reportLoss);        // Под L1 забрать порцию данных из кольца
 
+  void _vpost(Stamp stamp, bool toJournal, const char *format, va_list args);
   void _post(char *line);                                // Положить строку в кольцо (или записать сразу)
   void _postEvent();                                     // Опубликовать сформированную строку события под L1.
 public:
   void Drain(void);                                      // Выгрузить пачку из кольца в EEPROM, вызывается из vServiceHP
   void FlushAll(void);                                   // Выгрузить кольцо целиком - перед чтением журнала
-  uint16_t get_lost(void) { return ring.lost; }          // Сколько строк потеряно при переполнении кольца
 private:
   JournalRing   ring;
   uint8_t       ringbuf[JOURNAL_RING_SIZE];
@@ -105,8 +110,6 @@ private:
   uint8_t recentNext = 0, recentSize = 0;                // Следующая ячейка и число занятых ячеек.
    // Переменные
   char pbuf[PRINTF_BUF+2];                                // Буфер для одной строки + маркеры
-    void writeTAIL();                                     // Записать символ "конец" значение bufferTail должно быть установлено
-    void writeHEAD();                                     // Записать символ "начало" значение bufferHead должно быть установлено
     void writeREADY();                                    // Записать признак "форматирования" журнала - журналом можно пользоваться
     boolean checkREADY();                                 // Проверить наличие журнала
  };

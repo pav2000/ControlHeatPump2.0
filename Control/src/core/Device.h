@@ -29,7 +29,7 @@
 
 #include "../../Constant.h"
 #include <rtc_clock.h>
-#include "ErrorCatalog.h"
+#include "Errors.h"
 
 // Флаги датчиков (единые для всех датчиков!!!!!)
 #define fPresent      0               // флаг наличие датчика

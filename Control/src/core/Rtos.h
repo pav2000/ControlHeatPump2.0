@@ -32,7 +32,15 @@
 #include "Arduino.h"
 #include "FreeRTOS_ARM.h"
 
-// Замки шин и очередей. Создаются в Control.ino, в setup().
+// Точки входа задач приложения. Параметр FreeRTOS не используется.
+void vReadSensor(void *);
+void vUpdate(void *);
+void vUpdateEEV(void *);
+void vUpdateStepperEEV(void *);
+void vUpdateCommand(void *);
+void vServiceHP(void *);
+
+// Замки шин и очередей. Создаются в Boot.cpp, в setup().
 extern SemaphoreHandle_t xModbusSemaphore;      // Modbus, инвертор и счётчик
 extern SemaphoreHandle_t xWebThreadSemaphore;   // веб-потоки
 extern SemaphoreHandle_t xI2CSemaphore;         // шина I2C
@@ -108,9 +116,14 @@ static inline void irqRestore(uint32_t p) { __set_PRIMASK(p); }
 // Остановить шедулер задач, возврат 1 если получилось. Определена в Control.ino.
 uint8_t TaskSuspendAll(void);
 
-// Отметиться в наблюдателе задач внутри длинной операции (DHCP, работа с SD).
-// Реализация - связка в Control.ino: она знает таблицу задач наблюдателя.
-// Чистая часть наблюдателя, которую проверяют тесты, лежит в Watchdog.h.
+// Настройка слотов, загрузка и обслуживание наблюдателя в WatchdogRuntime.cpp.
+void Watchdog_Register(uint8_t id, uint32_t limitMs, TaskHandle_t *handle);
+const char *Watchdog_TaskName(uint8_t id);
+void Watchdog_Start();
+void Watchdog_Sleep(uint8_t id, uint32_t ms);
+void Watchdog_Supervise(uint32_t now_ms);
+
+// Отметиться внутри длинной операции. Чистый расчёт наблюдателя живёт в Watchdog.h.
 void Watchdog_AliveHere(void);
 
 // Длинная пауза с отметкой в наблюдателе, для общего кода ТН, который не знает

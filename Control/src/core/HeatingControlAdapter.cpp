@@ -24,7 +24,7 @@ HeatingReason HeatPump::heatingGeneralReason()
     if(!(Option.flags & HEATING_ENABLED)) return HeatingReason::Disabled;
     if(activeError.code) return HeatingReason::Error;
     if(GETBIT(Option.flags, fBackupPower)) return HeatingReason::Generator;
-    if(heatStopped || NO_Power || command == pSTOP || command == pRESET || command == pWAIT || command == pREPEAT)
+    if(heatStopped || CommandBlocksHeating(command))
         return HeatingReason::Stopped;
     bool allowed = !heatChangingProfile && !saving && get_State() == pWORK_HP && get_modeHouse() == pHEAT &&
                    dRelay[RHEAT].get_present() && dRelay[PUMP_OUT].get_present();
@@ -106,7 +106,7 @@ HeatingResult HeatPump::evaluateHeating()
 #if defined(FLOW_CONTROL) && defined(FLOWCON)
     flow = CircuitReadFlow(sFrequency[FLOWCON]);
 #endif
-    in.flowGood = flow.issue(now, BASE_TIME_READ * 1000UL + 2 * TIME_READ_SENSOR) == CircuitFlowIssue::None;
+    in.flowGood = flow.issue(now, CircuitFlowMaxAgeMs(BASE_TIME_READ, TIME_READ_SENSOR)) == CircuitFlowIssue::None;
     const uint32_t preparation = uint32_t(CircuitPreparationSeconds(Option.delayOnPump, flow.enabled, BASE_TIME_READ, TIME_READ_SENSOR)) * 1000;
     in.prepared = circulation.prepared(now, preparation) && dRelay[PUMP_OUT].get_Relay();
     const uint32_t left = circulation.plan.remaining(now);

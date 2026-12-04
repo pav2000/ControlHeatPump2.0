@@ -19,7 +19,7 @@
 #ifndef Profile_h
 #define Profile_h
 #include "../log/Journal.h"
-#include "SettingsLegacy.h"   // LegacyProfileSizes, чтение старых эпох
+#include "Settings.h"   // LegacyProfileSizes, чтение старых эпох
 #include "../net/ParamRegistry.h" // ApiGroup для таблиц параметров веб-API
 
 
@@ -116,9 +116,6 @@ class Profile                         // Класс профиль
   int8_t      cache_load_fixed(uint8_t *loaded, bool trace);
   int8_t      cache_load_legacy(const LegacyProfileSizes &sz, uint8_t *loaded, bool trace);
   uint8_t     cache_magic[I2C_PROFIL_NUM];                  // 0xaa - записан, иначе слот не использован
-   uint16_t get_crc16_mem();                                 // Расчитать контрольную сумму
-   int8_t   check_crc16_eeprom(int8_t num);   // Проверить контрольную сумму ПРОФИЛЯ в EEPROM для данных на выходе ошибка, длина определяется из заголовка
-   int8_t   check_crc16_buf(int32_t adr, byte* buf);         // Проверить контрольную сумму в буфере для данных на выходе ошибка, длина определяется из заголовка
 };
 
 

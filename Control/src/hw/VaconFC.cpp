@@ -34,6 +34,8 @@
 #include "VaconFC.h"
 #include "../core/HeatPump.h"     // HP и публикация аварий инвертора
 #include "Hardware.h"     // Modbus: чтение и запись регистров
+#include <stddef.h> // offsetof
+#include "FcSettings.h" // шкала аналоговой уставки
 #include "../log/Journal.h"      // journal
 #include "../core/Rtos.h"         // _delay, замки шин
 #include "../util/Util.h"         // _itoa, _dtoa, _ftoa
@@ -53,6 +55,8 @@ uint16_t devVaconFC::freq_to_pct(int16_t hz001)
 	return p > 10000 ? 10000 : (uint16_t)p;
 }
 
+// Задаёт исходные параметры Vacon и подготавливает выбранный способ управления.
+// Возвращает код результата, при DEMO инициализирует эмуляцию.
 int8_t devVaconFC::initFC()
 {
 	err = OK; // ошибка инвертора (работа) при ошибке останов ТН
@@ -98,6 +102,13 @@ int8_t devVaconFC::initFC()
 	_data.dtTempBoiler = DEF_FC_DT_TEMP_BOILER;        // Привышение температуры от уставок (подача) при которой срабатыват защита ГВС в сотых градуса
 	flags = 0x00;                                	   // флаги  0 - наличие FC
 	_data.setup_flags = 0;
+	_data.maxFreqGen = DEF_FC_MAX_FREQ_GEN;
+#ifdef FC_ANALOG_CONTROL
+	pin = PIN_DEVICE_FC;
+	dac = 0;
+	_data.level0 = 0;
+	_data.level100 = 4095;
+#endif
 #ifdef DEMO
 	if(DEVICEFC) {
 		SETBIT1(flags, fFC);
@@ -120,12 +131,12 @@ int8_t devVaconFC::initFC()
 		return err;
 	} else if(DEVICEFC == true) SETBIT1(flags, fFC); // наличие инвертора в текушей конфигурации
 #else
-	pin = PIN_DEVICE_FC;                			  // Ножка куда прицеплено FC
-	analogWriteResolution(FC_ANALOG_RESOLUTION);      // разрешение ЦАП, бит;
-	_data.level0 = 0;                                 // Отсчеты ЦАП соответсвующие 0   мощности
-	_data.level100 = (1<<FC_ANALOG_RESOLUTION) - 1;   // Отсчеты ЦАП соответсвующие 100 мощности
-	SETBIT1(flags, fFC); // наличие инвертора в текушей конфигурации
-	note = (char*)"OK";
+	if(DEVICEFC) {
+		SETBIT1(flags, fFC);
+		analogWriteResolution(12);
+		analogWrite(pin, dac);
+		note = (char*)noteFC_OK;
+	}
 #endif
 
 	if(get_present()) journal.jprintf("Invertor %s: present config\n", name);
@@ -173,8 +184,8 @@ int8_t devVaconFC::initFC()
 		// 10.Установить стартовую частоту
 		set_target(_data.startFreq, true, _data.minFreqUser, _data.maxFreqUser);// режим н знаем по этому границы развигаем
 	}
+	#endif // #ifndef FC_ANALOG_CONTROL
 	set_nominal_power();
-#endif // #ifndef FC_ANALOG_CONTROL
 	return err;
 }
 
@@ -196,14 +207,15 @@ bool devVaconFC::check_fault_map()
 }
 #endif
 
-// Вычисление номинальной мощности двигателя компрессора = U*sqrt(3)*I*cos, W
+// Определяет номинальные ток и мощность по регистрам двигателя.
+// В аналоговом профиле, DEMO и при неполных данных использует пределы конфигурации.
 void devVaconFC::set_nominal_power(void)
 {
-#ifdef DEMO
+#if defined(DEMO) || defined(FC_ANALOG_CONTROL)
 	nominalCurrent = FC_MAX_CURRENT;
 	nominal_power = FC_MAX_POWER;
 	return;
-#endif
+#else
 	uint16_t nvolt = (uint16_t)read_0x03_16(FC_MOTOR_NVOLT);
 	uint16_t na    = (uint16_t)read_0x03_16(FC_MOTOR_NA);
 	uint16_t ncos  = (uint16_t)read_0x03_16(FC_MOTOR_NCOS);
@@ -219,6 +231,7 @@ void devVaconFC::set_nominal_power(void)
 		nominal_power = FC_MAX_POWER;   // чтобы защита по мощности продолжала работать
 	}
 	journal.jprintf(" Nominal: %d W, current %d (0.01A)\n", nominal_power, nominalCurrent);
+#endif
 }
 
 // Возвращает состояние, или ERR_LINK_FC, если нет связи по Modbus
@@ -245,8 +258,8 @@ int16_t devVaconFC::CheckLinkStatus(void)
 #endif
 }
 
-// Прочитать (внутренние переменные обновляются) состояние Инвертора, возвращает или ОК или ошибку
-// Вызывается из задачи чтения датчиков период FC_TIME_READ
+// Обновляет состояние и измерения Vacon, возвращает код результата.
+// Без Modbus использует состояние команды пуска и заданную частоту.
 int8_t devVaconFC::get_readState()
 {
 #ifdef DEMO
@@ -277,10 +290,6 @@ int8_t devVaconFC::get_readState()
 		{
 			state = ERR_LINK_FC; // признак потери связи с инвертором
 			power = current = FC_curr_freq = 0;
-#ifdef SPOWER
-			HP.sInput[SPOWER].Read(true);
-			if(HP.sInput[SPOWER].is_alarm()) return err;
-#endif
 			if(exchange.kind == ModbusKind::Transport) {
 				if(!Modbus.link_lost(GETBIT(flags, fOnOff))) return err;
 				err = ErrorNumber(ErrorCatalog::Code::kFC_NO_LINK);
@@ -410,6 +419,9 @@ int8_t devVaconFC::get_readState()
 #endif
 #else // Аналоговое управление
 		err = OK;
+		const bool running = GETBIT(flags, fOnOff);
+		state = get_present() ? (FC_S_RDY | (running ? FC_S_RUN : 0)) : ERR_LINK_FC;
+		FC_curr_freq = running ? FC_target : 0;
 		power = 0;
 		current = 0;
 #endif
@@ -417,27 +429,22 @@ int8_t devVaconFC::get_readState()
 	return err;
 }
 
-// Установить целевую скорость в %
-// show - показывать сообщение сообщение или нет, два оставшихся параметра границы
+// Принимает уставку x в сотых Гц и границы режима, show включает журнал.
+// Возвращает код установки, при резервном питании учитывает предел генератора.
 int8_t devVaconFC::set_target(int16_t x, boolean show, int16_t _min, int16_t _max)
 {
+#ifndef DEMO
+	if(!get_present() || GETBIT(flags, fErrFC)) return err;
+#endif
+	x = fcVaconTarget(x, _min, _max, GETBIT(HP.Option.flags, fBackupPower), _data.maxFreqGen);
 #ifdef DEMO
-    if((x >= _min) && (x <= _max)) // Проверка диапазона разрешенных частот
-    {
-        FC_target = x;
-        if(show) journal.jprintf(" Set %s: %.2f\n", name, (float)FC_target / 100);
-        return err;
-    } // установка частоты OK  - вывод сообщения если надо
-    else {
-        journal.jprintf("%s: Wrong frequency %.2f\n", name, (float)x / 100);
-        return WARNING_VALUE;
-    }
-#else // Боевой вариант
-    if((!get_present()) || (GETBIT(flags, fErrFC))) return err; // выходим если нет инвертора или он заблокирован по ошибке
-    if(x < _min) x = _min; // Проверка диапазона разрешенных частот
-    else if(x > _max) x = _max;
-    if(GETBIT(HP.Option.flags, fBackupPower) && x > _data.maxFreqGen) x = _data.maxFreqGen;
-
+	FC_target = x;
+#ifdef FC_ANALOG_CONTROL
+	dac = fcDacCode(GETBIT(flags, fOnOff) ? x : 0, FC_BASE_FREQ, _data.level0, _data.level100);
+#endif
+	if(show) journal.jprintf(" Set %s: %.2f\n", name, (float)FC_target / 100);
+	return err = OK;
+#else
 	err = OK;
 #ifdef FC_RETOIL_FREQ
 	if(GETBIT(flags, fFC_RetOilSt)) {
@@ -470,29 +477,16 @@ int8_t devVaconFC::set_target(int16_t x, boolean show, int16_t _min, int16_t _ma
 	}
 #else // Аналоговое управление
 	FC_target = x;
-#ifdef FC_ANALOG_OFF_SET_0
-	if(!GETBIT(flags, fOnOff)) return err;
-#endif
-	dac = (int32_t)FC_target * (_data.level100 - _data.level0) / (100*100) + _data.level0;
-	switch (testMode) // РЕАЛЬНЫЕ Действия в зависимости от режима
-	{
-	case NORMAL:
-	case HARD_TEST:
-		analogWrite(pin, dac); //  все включаем
-		break;
-	default:
-		break; //  Ничего не включаем
-	}
-	if(show) {
-		journal.jprintf(" Set %s: %.2f%%\n", name, (float)FC_target / 100); // установка частоты OK  - вывод сообщения если надо
-    }
+	dac = fcDacCode(GETBIT(flags, fOnOff) ? FC_target : 0, FC_BASE_FREQ, _data.level0, _data.level100);
+	if(testMode == NORMAL || testMode == HARD_TEST) analogWrite(pin, dac);
+	if(show) journal.jprintf(" Set %s: %.2f Гц\n", name, (float)FC_target / 100);
 #endif
 	return err;
 #endif // DEMO
 }
 
-// Установить запрет на использование инвертора если лимит ошибок исчерпан
-// false - норм, true - ошибка
+// Принимает результат обмена и при исчерпанном лимите блокирует Vacon.
+// Возвращает true при блокировке. Аналоговый профиль не использует результат Modbus.
 bool devVaconFC::check_blockFC(ModbusResult result)
 {
 #ifndef FC_ANALOG_CONTROL // Не аналоговое управление
@@ -513,6 +507,8 @@ bool devVaconFC::check_blockFC(ModbusResult result)
         number_err = 0;
         note = (char*)noteFC_OK; // Описание инвертора есть
     }
+#else
+    (void)result;
 #endif
     return false;
 }
@@ -528,8 +524,8 @@ void  devVaconFC::set_testMode(TEST_MODE t)
 	}
 }
 
-// Команда ход на инвертор (целевая скорость НЕ ВЫСТАВЛЯЕТСЯ)
-// Может быть подана команда через реле и через Modbus в зависимости от ключей компиляции
+// Пускает Vacon с текущей уставкой, возвращает код результата.
+// В аналоговом профиле одновременно выставляет код ЦАП.
 int8_t devVaconFC::start_FC()
 {
 	flags &= ~(1<<fFC_RetOilSt);
@@ -615,6 +611,7 @@ xStarted:
     HP.dRelay[RCOMP].set_ON(); // ПЛОХО через глобальную переменную
 #endif // FC_USE_RCOMP
 xStarted:
+    dac = fcDacCode(FC_target, FC_BASE_FREQ, _data.level0, _data.level100);
     SETBIT1(flags, fOnOff);
     startCompressor = Uptime_s();
     journal.jprintf(" %s ON\n", name);
@@ -623,15 +620,13 @@ xStarted:
     if((testMode == NORMAL) || (testMode == HARD_TEST)) //   Режим работа и хард тест, все включаем,
     {
 #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
+        dac = fcDacCode(FC_target, FC_BASE_FREQ, _data.level0, _data.level100);
+        analogWrite(pin, dac);
         HP.dRelay[RCOMP].set_ON(); // ПЛОХО через глобальную переменную
 #else
         err = ErrorNumber(ErrorCatalog::Code::kFC_CONFIG);
         SETBIT1(flags, fErrFC);
         HP.raise_Error(ErrorCatalog::Code::kFC_CONFIG, "VACON");
-#endif
-#ifdef FC_ANALOG_OFF_SET_0
-        dac = (int32_t)FC_target * (_data.level100 - _data.level0) / (100*100) + _data.level0;
-        analogWrite(pin, dac);
 #endif
     }
 xStarted:
@@ -643,7 +638,8 @@ xStarted:
     return err;
 }
 
-// Команда стоп на инвертор Обратно код ошибки
+// Останавливает Vacon и возвращает код результата.
+// В аналоговом профиле сбрасывает код ЦАП, сохраняя уставку для следующего пуска.
 int8_t devVaconFC::stop_FC()
 {
 #ifndef FC_ANALOG_CONTROL // Не аналоговое управление
@@ -695,6 +691,8 @@ int8_t devVaconFC::stop_FC()
     } // генерация ошибки
  #endif // DEMO
 #else // FC_ANALOG_CONTROL
+    err = OK;
+    dac = 0;
  #ifdef DEMO
   #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
     HP.dRelay[RCOMP].set_OFF(); // ПЛОХО через глобальную переменную
@@ -703,6 +701,7 @@ int8_t devVaconFC::stop_FC()
     startCompressor = 0;
     journal.jprintf(" %s OFF\n", name);
  #else // DEMO
+    if(get_present()) analogWrite(pin, 0);
     if((testMode == NORMAL) || (testMode == HARD_TEST)) // Режим работа и хард тест, все включаем,
     {
   #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
@@ -711,9 +710,6 @@ int8_t devVaconFC::stop_FC()
         err = ErrorNumber(ErrorCatalog::Code::kFC_CONFIG);
         SETBIT1(flags, fErrFC);
         HP.raise_Error(ErrorCatalog::Code::kFC_CONFIG, "VACON");
-  #endif
-  #ifdef FC_ANALOG_OFF_SET_0
-        analogWrite(pin, FC_target = dac = 0);
   #endif
     }
     SETBIT0(flags, fOnOff);
@@ -724,9 +720,81 @@ int8_t devVaconFC::stop_FC()
     return err;
 }
 
-// Получить параметр инвертора в виде строки, результат ДОБАВЛЯЕТСЯ в ret
+// Ищет ключ var в таблице числовых настроек Vacon. При ret дописывает значение,
+// иначе проверяет и сохраняет x. Возвращает −1 для неизвестного ключа, 0 при отказе и 1 при успехе.
+int8_t devVaconFC::settingFC(const char *var, char *ret, float x)
+{
+	// Формат хранения, ввода и вывода параметра.
+	enum Format {
+		Integer,    // Целое со знаком.
+		Unsigned,   // Беззнаковое целое.
+		Hundredths, // Сотые Гц или градуса.
+		OilTime,    // Секунды в API, интервалы опроса в EEPROM.
+	};
+	// Строка описывает одно поле существующей структуры EEPROM.
+	struct Setting {
+		const char *key;   // Ключ API.
+		uint8_t offset;   // Смещение 16-битного поля.
+		int16_t minimum;  // Нижняя граница в единицах format.
+		int16_t maximum;  // Верхняя граница в единицах format.
+		uint8_t format;   // Формат ввода и вывода и, у Omron, признаки открытых границ.
+	};
+#define FC_SETTING(key, field, lo, hi, format) {fc_##key, offsetof(decltype(_data), field), lo, hi, format}
+	// Масштаб, диапазон и формат вывода принадлежат конкретной модели.
+	static const Setting settings[] = {
+		FC_SETTING(UPTIME             , Uptime               ,      1,   649, Unsigned),
+		FC_SETTING(PID_STOP           , PidStop              ,      0,   100, Integer),
+		FC_SETTING(DT_COMP_TEMP       , dtCompTemp           ,      0,  2499, Hundredths),
+		FC_SETTING(PID_FREQ_STEP      , PidFreqStep          ,      0, 19999, Hundredths),
+		FC_SETTING(START_FREQ         , startFreq            ,      0, 20000, Hundredths),
+		FC_SETTING(START_FREQ_BOILER  , startFreqBoiler      ,      0, 20000, Hundredths),
+		FC_SETTING(MIN_FREQ           , minFreq              ,      0, 32767, Hundredths),
+		FC_SETTING(MIN_FREQ_COOL      , minFreqCool          ,      0, 32767, Hundredths),
+		FC_SETTING(MIN_FREQ_BOILER    , minFreqBoiler        ,      0, 32767, Hundredths),
+		FC_SETTING(MIN_FREQ_USER      , minFreqUser          ,      0, 32767, Hundredths),
+		FC_SETTING(MAX_FREQ           , maxFreq              ,      0, 32767, Hundredths),
+		FC_SETTING(MAX_FREQ_COOL      , maxFreqCool          ,      0, 32767, Hundredths),
+		FC_SETTING(MAX_FREQ_BOILER    , maxFreqBoiler        ,      0, 32767, Hundredths),
+		FC_SETTING(MAX_FREQ_USER      , maxFreqUser          ,      0, 32767, Hundredths),
+		FC_SETTING(MAX_FREQ_GEN       , maxFreqGen           ,      0, 32767, Hundredths),
+		FC_SETTING(STEP_FREQ          , stepFreq             ,      0,  9999, Hundredths),
+		FC_SETTING(STEP_FREQ_BOILER   , stepFreqBoiler       ,      0,  9999, Hundredths),
+		FC_SETTING(DT_TEMP            , dtTemp               ,      0,   999, Hundredths),
+		FC_SETTING(DT_TEMP_BOILER     , dtTempBoiler         ,      0,   999, Hundredths),
+		FC_SETTING(ReturnOilPeriod    , ReturnOilPeriod      , -32768, 32767, OilTime),
+		FC_SETTING(ReturnOilPerDivHz  , ReturnOilPerDivHz    , -32768, 32767, OilTime),
+		FC_SETTING(ReturnOilEEV       , ReturnOilEEV         , -32768, 32767, Integer),
+#ifdef FC_ANALOG_CONTROL
+		FC_SETTING(LEVEL0, level0, 0, 4096, Integer),
+		FC_SETTING(LEVEL100, level100, 0, 4096, Integer),
+#endif
+	};
+#undef FC_SETTING
+	for(const auto &item : settings) {
+		if(strcmp(var, item.key) != 0) continue;
+		uint8_t *address = (uint8_t *)&_data + item.offset;
+		if(ret) {
+			int16_t raw;
+			memcpy(&raw, address, sizeof(raw));
+			if(item.format == Hundredths) _dtoa(ret, raw, 2);
+			else if(item.format == OilTime) _itoa(raw * (FC_TIME_READ / 1000), ret);
+			else _itoa(item.format == Unsigned ? (int)(uint16_t)raw : (int)raw, ret);
+		} else {
+			int16_t value = item.format == Hundredths ? rd(x, 100) : (int16_t)x;
+			if(value < item.minimum || value > item.maximum) return 0;
+			if(item.format == OilTime) value /= FC_TIME_READ / 1000;
+			memcpy(address, &value, sizeof(value));
+		}
+		return 1;
+	}
+	return -1;
+}
+
+// Принимает ключ var, дописывает его значение в ret.
+// Неизвестный ключ дописывает маркер неверного параметра.
 void devVaconFC::get_paramFC(char *var,char *ret)
 {
+	if(settingFC(var, ret, 0) >= 0) return;
 
 	ret += m_strlen(ret);
     if(strcmp(var,fc_ON_OFF)==0)                { if (GETBIT(flags,fOnOff))  strcat(ret,(char*)cOne);else  strcat(ret,(char*)cZero); } else
@@ -750,9 +818,6 @@ void devVaconFC::get_paramFC(char *var,char *ret)
     if(strcmp(var,fc_cCURRENT)==0)              {  _dtoa(ret, current, 2); } else
     if(strcmp(var,fc_AUTO_RESET_FAULT)==0)      {  strcat(ret,(char*)(GETBIT(_data.setup_flags,fAutoResetFault) ? cOne : cZero)); } else
     if(strcmp(var,fc_fFC_RetOil)==0)   			{  strcat(ret,(char*)(GETBIT(_data.setup_flags,fFC_RetOil) ? cOne : cZero)); } else
-    if(strcmp(var,fc_ReturnOilPeriod)==0)       {  _itoa(_data.ReturnOilPeriod * (FC_TIME_READ/1000), ret); } else
-    if(strcmp(var,fc_ReturnOilPerDivHz)==0)     {  _itoa(_data.ReturnOilPerDivHz * (FC_TIME_READ/1000), ret); } else
-    if(strcmp(var,fc_ReturnOilEEV)==0)          {  _itoa(_data.ReturnOilEEV, ret); } else
     if(strcmp(var,fc_ANALOG)==0)                { // Флаг аналогового управления
 #ifdef FC_ANALOG_CONTROL
 		                                         strcat(ret,(char*)cOne);
@@ -763,31 +828,10 @@ void devVaconFC::get_paramFC(char *var,char *ret)
 #ifdef FC_ANALOG_CONTROL
     if(strcmp(var,fc_PIN)==0)                   {  _itoa(pin,ret);     	    } else
     if(strcmp(var,fc_DAC)==0)                   {  _itoa(dac,ret);          } else
-    if(strcmp(var,fc_LEVEL0)==0)                {  _itoa(_data.level0,ret);       } else
-    if(strcmp(var,fc_LEVEL100)==0)              {  _itoa(_data.level100,ret);     } else
 #endif
     if(strcmp(var,fc_BLOCK)==0)                 { if (GETBIT(flags,fErrFC))  strcat(ret,(char*)cYes); } else
     if(strcmp(var,fc_ERROR)==0)                 {  _itoa(err,ret);          } else
-    if(strcmp(var,fc_UPTIME)==0)                {  _itoa(_data.Uptime,ret); } else   // вывод в секундах
-    if(strcmp(var,fc_PID_STOP)==0)              {  _itoa(_data.PidStop,ret);          } else
-    if(strcmp(var,fc_DT_COMP_TEMP)==0)          {  _dtoa(ret, _data.dtCompTemp, 2); } else // градусы
 
-	if(strcmp(var,fc_PID_FREQ_STEP)==0)         {  _dtoa(ret, _data.PidFreqStep,2); } else // Гц
-	if(strcmp(var,fc_START_FREQ)==0)            {  _dtoa(ret, _data.startFreq,2); } else // Гц
-	if(strcmp(var,fc_START_FREQ_BOILER)==0)     {  _dtoa(ret, _data.startFreqBoiler,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ)==0)              {  _dtoa(ret, _data.minFreq,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_COOL)==0)         {  _dtoa(ret, _data.minFreqCool,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_BOILER)==0)       {  _dtoa(ret, _data.minFreqBoiler,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_USER)==0)         {  _dtoa(ret, _data.minFreqUser,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ)==0)              {  _dtoa(ret, _data.maxFreq,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_COOL)==0)         {  _dtoa(ret, _data.maxFreqCool,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_BOILER)==0)       {  _dtoa(ret, _data.maxFreqBoiler,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_USER)==0)         {  _dtoa(ret, _data.maxFreqUser,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_GEN)==0)          {  _dtoa(ret, _data.maxFreqGen, 2); } else // Гц
-	if(strcmp(var,fc_STEP_FREQ)==0)             {  _dtoa(ret, _data.stepFreq,2); } else // Гц
-	if(strcmp(var,fc_STEP_FREQ_BOILER)==0)      {  _dtoa(ret, _data.stepFreqBoiler,2); } else // Гц
-    if(strcmp(var,fc_DT_TEMP)==0)               {  _dtoa(ret, _data.dtTemp,2); } else // градусы
-    if(strcmp(var,fc_DT_TEMP_BOILER)==0)        {  _dtoa(ret, _data.dtTempBoiler,2); } else // градусы
     if(strcmp(var,fc_MB_ERR)==0)        		{  _itoa(numErr, ret); } else
     if(strcmp(var,fc_FC_RETOIL_FREQ)==0)   		{
 #ifdef FC_RETOIL_FREQ
@@ -801,52 +845,39 @@ void devVaconFC::get_paramFC(char *var,char *ret)
     strcat(ret,(char*)cInvalid);
 }
 
-// Установить параметр инвертора из строки
+// Записывает числовой параметр var либо выполняет команду с аргументом f.
+// Возвращает true при принятом значении; границы и округление зависят от ключа.
 boolean devVaconFC::set_paramFC(char *var, float f)
 {
-	int16_t x = f;
-    if(strcmp(var,fc_ON_OFF)==0)                { if (x==0) stop_FC();else start_FC();return true;  } else 
-    if(strcmp(var,fc_AUTO_RESET_FAULT)==0)      { _data.setup_flags = (_data.setup_flags & ~(1<<fAutoResetFault)) | ((x!=0)<<fAutoResetFault); return true;  } else
-    if(strcmp(var,fc_fFC_RetOil)==0)            { _data.setup_flags = (_data.setup_flags & ~(1<<fFC_RetOil)) | ((x!=0)<<fFC_RetOil); return true;  } else
-#ifdef FC_ANALOG_CONTROL
-    if(strcmp(var,fc_LEVEL0)==0)                { if ((x>=0)&&(x<=4096)) { _data.level0=x; return true;} else return false;      } else
-    if(strcmp(var,fc_LEVEL100)==0)              { if ((x>=0)&&(x<=4096)) { _data.level100=x; return true;} else return false;    } else
-#endif
-    // Замок Modbus здесь не отдаётся: его никто не брал. Прежний веб брал его перед set_paramFC, нынешний
-    // (WebApiGet.cpp, apiFcSet) - нет, и отдача чужого мьютекса из веб-задачи при транзакции ReadSensor
-    // (приоритет 4) вызывает assert ядра и остановку контроллера.
-    if(strcmp(var,fc_BLOCK)==0)                 {
-                                                if(x==0) { if(reset_FC()) note=(char*)noteFC_OK; }
-                                                else     { SETBIT1(flags,fErrFC); note=(char*)noteFC_NO; }
-                                                return true;            
-                                                } else  // только чтение
-    if(strcmp(var,fc_UPTIME)==0)                { if((x>=1)&&(x<650)){_data.Uptime=x;return true; } else return false; } else   // хранение в сек
-    if(strcmp(var,fc_ReturnOilPeriod)==0)       { _data.ReturnOilPeriod = (int16_t) x / (FC_TIME_READ/1000); return true; } else
-    if(strcmp(var,fc_ReturnOilPerDivHz)==0)     { _data.ReturnOilPerDivHz = (int16_t) x / (FC_TIME_READ/1000); return true; } else
-    if(strcmp(var,fc_ReturnOilEEV)==0)          { _data.ReturnOilEEV = x; return true; } else
-    if(strcmp(var,fc_PID_STOP)==0)              { if((x>=0)&&(x<=100)){_data.PidStop=x;return true; } else return false;  }
-   
-	x = rd(f, 100);
-    	if(strcmp(var,fc_DT_COMP_TEMP)==0)          { if((x>=0)&&(x<2500)){_data.dtCompTemp=x;return true; } else return false; } else // градусы
-		if(strcmp(var,fc_FC)==0)                    { if((x>=_data.minFreqUser)&&(x<=_data.maxFreqUser)){set_target(x,true, _data.minFreqUser, _data.maxFreqUser); return true; } } else
-		if(strcmp(var,fc_DT_TEMP)==0)               { if((x>=0)&&(x<1000)){_data.dtTemp=x;return true; } } else // градусы
-		if(strcmp(var,fc_DT_TEMP_BOILER)==0)        { if((x>=0)&&(x<1000)){_data.dtTempBoiler=x;return true; } } else // градусы
-		if(strcmp(var,fc_START_FREQ)==0)            { if((x>=0)&&(x<=20000)){_data.startFreq=x;return true; } } else // Гц
-		if(strcmp(var,fc_START_FREQ_BOILER)==0)     { if((x>=0)&&(x<=20000)){_data.startFreqBoiler=x;return true; } } else // Гц
-		if(strcmp(var,fc_MIN_FREQ)==0)              { if(x>=0){_data.minFreq=x;return true; } } else // Гц
-		if(strcmp(var,fc_MIN_FREQ_COOL)==0)         { if(x>=0){_data.minFreqCool=x;return true; } } else // Гц
-		if(strcmp(var,fc_MIN_FREQ_BOILER)==0)       { if(x>=0){_data.minFreqBoiler=x;return true; } } else // Гц
-		if(strcmp(var,fc_MIN_FREQ_USER)==0)         { if(x>=0){_data.minFreqUser=x;return true; } } else // Гц
-		if(strcmp(var,fc_MAX_FREQ)==0)              { if((x>=0)){_data.maxFreq=x;return true; } } else // Гц
-		if(strcmp(var,fc_MAX_FREQ_COOL)==0)         { if((x>=0)){_data.maxFreqCool=x;return true; } } else // Гц
-		if(strcmp(var,fc_MAX_FREQ_BOILER)==0)       { if((x>=0)){_data.maxFreqBoiler=x;return true; } } else // Гц
-		if(strcmp(var,fc_MAX_FREQ_USER)==0)         { if((x>=0)){_data.maxFreqUser=x;return true; } } else // Гц
-		if(strcmp(var,fc_MAX_FREQ_GEN)==0)          { if((x>=0)){_data.maxFreqGen=x;return true; } } else // Гц
-		if(strcmp(var,fc_PID_FREQ_STEP)==0)         { if((x>=0)&&(x<20000)){_data.PidFreqStep=x;return true; } } else // Гц
-		if(strcmp(var,fc_STEP_FREQ)==0)             { if((x>=0)&&(x<10000)){_data.stepFreq=x;return true; } } else // Гц
-		if(strcmp(var,fc_STEP_FREQ_BOILER)==0)      { if((x>=0)&&(x<10000)){_data.stepFreqBoiler=x;return true; } } // Гц
- 
-    return false;
+	const int8_t stored = settingFC(var, nullptr, f);
+	if(stored >= 0) return stored != 0;
+	const int16_t x = f;
+	if(strcmp(var, fc_ON_OFF) == 0) {
+		if(x == 0) stop_FC(); else start_FC();
+		return true;
+	}
+	if(strcmp(var, fc_AUTO_RESET_FAULT) == 0) {
+		_data.setup_flags = (_data.setup_flags & ~(1 << fAutoResetFault)) | ((x != 0) << fAutoResetFault);
+		return true;
+	}
+	if(strcmp(var, fc_fFC_RetOil) == 0) {
+		_data.setup_flags = (_data.setup_flags & ~(1 << fFC_RetOil)) | ((x != 0) << fFC_RetOil);
+		return true;
+	}
+	if(strcmp(var, fc_BLOCK) == 0) {
+		if(x == 0) {
+			if(reset_FC()) note = (char*)noteFC_OK;
+		} else {
+			SETBIT1(flags, fErrFC);
+			note = (char*)noteFC_NO;
+		}
+		return true;
+	}
+	if(strcmp(var, fc_FC) != 0) return false;
+	const int16_t target = rd(f, 100);
+	if(target < _data.minFreqUser || target > _data.maxFreqUser) return false;
+	set_target(target, true, _data.minFreqUser, _data.maxFreqUser);
+	return true;
 }
 
 // Вывести в buffer строковый статус.
@@ -976,6 +1007,7 @@ boolean devVaconFC::reset_FC()
 	return reset_errorFC();
 }
 
+#ifndef FC_ANALOG_CONTROL
 // Посылает команду останова Vacon и возвращает её статус без вложенной регистрации.
 int8_t devVaconFC::emergency_stop()
 {
@@ -984,19 +1016,15 @@ int8_t devVaconFC::emergency_stop()
     startCompressor = 0;
     return get_readState();
 #endif
-#ifdef FC_ANALOG_CONTROL
-	return OK;
-#else
 	ModbusResult result{};
 	for(uint8_t i = 0; i < FC_NUM_READ; ++i) {
 		result = Modbus.writeHoldingRegisters16(FC_MODBUS_ADR, FC_CONTROL - 1, FC_C_STOP);
 		if(result.Succeeded()) break;
 	}
 	return result.Number();
-#endif
 }
 
-#ifndef FC_ANALOG_CONTROL
+
 // Возвращает исходный код активного отказа Vacon или 0 при недоступном регистре.
 uint16_t devVaconFC::readActiveFault()
 {
@@ -1009,9 +1037,8 @@ uint16_t devVaconFC::readActiveFault()
 }
 #endif
 
-// Текущее состояние инвертора
-// inline снят: метод зовут из Message.cpp, то есть из другой единицы
-// трансляции, и встроенное тело туда не видно - компоновщику нечего вызывать.
+// Возвращает состояние Vacon по Modbus или рассчитанное в DEMO и аналоговом профиле.
+// Обновляет сохранённый статус и измерения при программном опросе.
 int16_t devVaconFC::read_stateFC()
 {
 #ifdef DEMO
@@ -1021,7 +1048,8 @@ int16_t devVaconFC::read_stateFC()
 #ifndef FC_ANALOG_CONTROL // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
     return state = read_0x03_16(FC_STATUS);
 #else
-    return 0;
+    get_readState();
+    return state;
 #endif
 }
 
@@ -1039,8 +1067,8 @@ int16_t devVaconFC::read_tempFC()
 }
 // Функции общения по Modbus инвертора Чтение регистров
 #ifndef FC_ANALOG_CONTROL // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
-// Функция 0х03 прочитать 2 байта, возвращает значение, ошибка обновляется
-// Реализовано FC_NUM_READ попыток чтения/записи в инвертор
+// Читает 16-битный регистр cmd через Modbus 0x03 с повторными попытками.
+// Возвращает значение регистра и записывает результат обмена, если передан exchange.
 int16_t devVaconFC::read_0x03_16(uint16_t cmd, ModbusResult *exchange)
 {
     ModbusResult mb{ModbusKind::Unavailable, 0};
@@ -1052,10 +1080,6 @@ int16_t devVaconFC::read_0x03_16(uint16_t cmd, ModbusResult *exchange)
     {
         err = (mb = Modbus.readHoldingRegisters16(FC_MODBUS_ADR, cmd - 1, (uint16_t *)&result)).Number(); // Послать запрос, Нумерация регистров с НУЛЯ!!!!
         if(err == OK) break; // Прочитали удачно
-#ifdef SPOWER
-        HP.sInput[SPOWER].Read(true);
-        if(HP.sInput[SPOWER].is_alarm()) break;
-#endif
         if(GETBIT(HP.Option.flags, fBackupPower)) break;
 #ifdef SGENERATOR
         if(GETBIT(HP.Option.flags2, f2BackupPowerAuto)) {
@@ -1078,8 +1102,8 @@ int16_t devVaconFC::read_0x03_16(uint16_t cmd, ModbusResult *exchange)
     return result;
 }
 
-// Функция 0х03 прочитать 2 байта, возвращает значение, ошибка обновляется
-// Реализовано FC_NUM_READ попыток чтения/записи в инвертор
+// Читает два соседних регистра начиная с cmd через Modbus 0x03 с повторными попытками.
+// Возвращает 32-битное значение и записывает результат обмена, если передан exchange.
 uint32_t devVaconFC::read_0x03_32(uint16_t cmd, ModbusResult *exchange)
 {
     ModbusResult mb{ModbusKind::Unavailable, 0};
@@ -1091,10 +1115,6 @@ uint32_t devVaconFC::read_0x03_32(uint16_t cmd, ModbusResult *exchange)
     {
         err = (mb = Modbus.readHoldingRegisters32(FC_MODBUS_ADR, cmd - 1, (uint32_t *)&result)).Number(); // Послать запрос, Нумерация регистров с НУЛЯ!!!!
         if(err == OK) break; // Прочитали удачно
-#ifdef SPOWER
-        HP.sInput[SPOWER].Read(true);
-        if(HP.sInput[SPOWER].is_alarm()) break;
-#endif
         if(GETBIT(HP.Option.flags, fBackupPower)) break;
 #ifdef SGENERATOR
         if(GETBIT(HP.Option.flags2, f2BackupPowerAuto)) {

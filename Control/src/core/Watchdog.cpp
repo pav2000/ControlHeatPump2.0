@@ -23,7 +23,7 @@
  * а не включает его копию (tests/test_watchdog.cpp).
  *
  * Всё, что общается с системой - опрос состояния задач, сброс WDT, чтение
- * и запись GPBR - живёт в Control.ino.
+ * и запись GPBR - живёт в WatchdogRuntime.cpp.
  */
 #include "Watchdog.h"
 

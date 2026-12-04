@@ -20,13 +20,6 @@
 // ---- MQTT клиент ТН ----
 // ---------------------------------------------------------------------------
 
-/*
- * Клиент MQTT: отдельная единица трансляции.
- *
- * MQTT.h тянет Constant.h, а с ним Config.h, поэтому #ifdef MQTT разрешается
- * так же, как в главной единице трансляции. Проверено сверкой размеров методов:
- * уход в не ту ветку означал бы молча отключённую телеметрию.
- */
 #include "MQTT.h"
 #include "../core/HeatPump.h"     // HP и единый аварийный путь raise_Error
 #include "../hw/Hardware.h"     // readEEPROM_I2C / writeEEPROM_I2C, IPAddress2String
@@ -37,11 +30,6 @@
 #include "WebShared.h"    // Socket[] - MQTT одалживает выходной буфер
 #include "ParamRegistry.h" // таблица параметров веб-API (внизу файла)
 #include <stddef.h>
-// #ifdef MQTT стоит ПОСЛЕ включений намеренно: сам макрос приходит из Config.h
-// через Constant.h. Если условие поставить раньше, оно окажется ложным и файл
-// выпадет целиком - здесь это уже случилось и было поймано компоновщиком.
-#ifdef MQTT
-
 
 // инициализация MQTT параметр - номер потока сервера в котором зупускается MQTT
 void clientMQTT::initMQTT(uint8_t web_task)
@@ -90,39 +78,6 @@ void clientMQTT::initMQTT(uint8_t web_task)
  mqttFailures = {};
  w5200_MQTT.setSock(W5200_SOCK_SYS);                       // Установить сокет с которым работаем
 }
-
- // Получить параметр из строки по имени var, результат ДОБАВЛЯЕТСЯ в строку ret
-char*   clientMQTT::get_paramMQTT(char *var, char *ret)
-{
-    if(strcmp(var, mqtt_USE_TS)==0){if (GETBIT(mqttSettintg.flags,fTSUse))      return  strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else     // флаг использования ThingSpeak
-    if(strcmp(var, mqtt_USE_MQTT)==0){  if (GETBIT(mqttSettintg.flags,fMqttUse))    return strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else       // флаг использования MQTT
-    if(strcmp(var, mqtt_BIG_MQTT)==0){  if (GETBIT(mqttSettintg.flags,fMqttBig))    return strcat(ret,(char*)cOne); else return  strcat(ret,(char*)cZero);} else      // флаг отправки ДОПОЛНИТЕЛЬНЫХ данных на MQTT
-    if(strcmp(var, mqtt_SDM_MQTT)==0){   if (GETBIT(mqttSettintg.flags,fMqttSDM120)) return strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else     // флаг отправки данных электросчетчика на MQTT
-    if(strcmp(var, mqtt_FC_MQTT)==0){   if (GETBIT(mqttSettintg.flags,fMqttFC))     return  strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else      // флаг отправки данных инвертора на MQTT
-    if(strcmp(var, mqtt_COP_MQTT)==0){    if (GETBIT(mqttSettintg.flags,fMqttCOP))    return strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else     // флаг отправки данных COP на MQTT
-    if(strcmp(var, mqtt_TIME_MQTT)==0){  return _itoa(mqttSettintg.ttime/60,ret);                                                    } else     // ПРИХОДЯТ МИНУТЫ храним СЕКУНДЫ период отправки на сервер в сек. 10...60000
-    if(strcmp(var, mqtt_ADR_MQTT)==0){  return strcat(ret,mqttSettintg.mqtt_server);                                                          } else     // Адрес сервера
-    if(strcmp(var, mqtt_IP_MQTT)==0){    return strcat(ret,IPAddress2String(mqttSettintg.mqtt_serverIP));                                      } else      // IP Адрес сервера,  Только на чтение. описание первого параметра для отправки смс
-    if(strcmp(var, mqtt_PORT_MQTT)==0){    return _itoa(mqttSettintg.mqtt_port,ret);                                                  } else      // Порт сервера
-    if(strcmp(var, mqtt_LOGIN_MQTT)==0){  return strcat(ret,mqttSettintg.mqtt_login);                                                           } else     // логин сервера
-    if(strcmp(var, mqtt_PASSWORD_MQTT)==0){  return strcat(ret,mqttSettintg.mqtt_password);                                                     } else     // пароль сервера
-    if(strcmp(var, mqtt_ID_MQTT)==0){      return strcat(ret,mqttSettintg.mqtt_id);                                                         } else     // дентификатор клиента на MQTT сервере
-    // ---- NARMON ----
-    if(strcmp(var, mqtt_USE_NARMON)==0){if (GETBIT(mqttSettintg.flags,fNarodMonUse)) return  strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);} else      // флаг отправки данных на народный мониторинг
-    if(strcmp(var, mqtt_BIG_NARMON)==0){ if (GETBIT(mqttSettintg.flags,fNarodMonBig)) return strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero); } else      // флаг отправки данных на народный мониторинг  расширенная версия
-    // Только чтение. Серия неудач не гасит флаг USE_NARMON (флаг владельца не трогается),
-    // поэтому редкий режим надо спрашивать отдельно - иначе часовые пропуски в
-    // отправке нечем объяснить, кроме строки в журнале.
-    if(strcmp(var, mqtt_SLOW_NARMON)==0){ if (narmonSlow) return strcat(ret,(char*)cOne); else return strcat(ret,(char*)cZero);   } else
-    if(strcmp(var, mqtt_ADR_NARMON)==0){ return  strcat(ret,mqttSettintg.narodMon_server);                                                      } else   // Адрес сервера народного мониторинга
-    if(strcmp(var, mqtt_IP_NARMON)==0){return strcat(ret,IPAddress2String(mqttSettintg.narodMon_serverIP));                                 } else    // IP Адрес сервера народного мониторинга,
-    if(strcmp(var, mqtt_PORT_NARMON)==0){ return _itoa(mqttSettintg.narodMon_port,ret);                                               } else   // Порт сервера народного мониторинга
-    if(strcmp(var, mqtt_LOGIN_NARMON)==0){ return strcat(ret,mqttSettintg.narodMon_login);                                                      } else      // логин сервера народного мониторинга
-    if(strcmp(var, mqtt_PASSWORD_NARMON)==0){return strcat(ret,mqttSettintg.narodMon_password);                                                  } else      // пароль сервера  народного мониторинга
-    if(strcmp(var, mqtt_ID_NARMON)==0){ return strcat(ret,mqttSettintg.narodMon_id);                                                          } else     // дентификатор клиента на MQTT сервере народного мониторинга
-    return (char*)cError;
-}
-
 
 // Обновление IP адресов серверов через dns
 // Возврат - флаг использования дополнительного сокета и времени (нужен для разгрузки 0 потока сервера)
@@ -389,12 +344,10 @@ if((x=W5100.readSnSR(W5200_SOCK_SYS))!=SnSR::CLOSED) { if(debug) journal.jprintf
 return true;
 }
 
-#endif
 
-#ifdef MQTT          // без MQTT клиента HP.clMQTT нет, и таблицы тоже
 // ---------------------------------------------------------------------------
 // Реестр параметров веб-API: MQTT и «Народный мониторинг». Правила - как у oHP
-// (HeatPumpSettings.cpp). Пароли серверов читает только admin (PF_AR). Поля IP
+// (Settings.cpp). Пароли серверов читает только admin (PF_AR). Поля IP
 // серверов только для чтения: прежняя запись в них молча игнорировалась.
 // ---------------------------------------------------------------------------
 enum { M_DNS_MQTT = 1, M_DNS_NARMON, M_IP_MQTT, M_IP_NARMON, M_SLOW };
@@ -441,4 +394,3 @@ static void api_after_mqtt(uint8_t hook)
 static const ApiOps apiOpsMqtt = { api_base_mqtt, api_get_mqtt, 0, api_after_mqtt, 0, 0, 0, 0 };
 extern const ApiGroup ApiGrpMqtt;
 const ApiGroup ApiGrpMqtt = { "mqtt", apiMqttTab, sizeof(apiMqttTab) / sizeof(apiMqttTab[0]), &apiOpsMqtt };
-#endif // MQTT

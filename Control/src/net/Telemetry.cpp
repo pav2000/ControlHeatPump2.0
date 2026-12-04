@@ -27,9 +27,6 @@
 // структуры получают раскладку, отличную от остальных файлов. Снимаем здесь,
 // чтобы не зависеть от того, какая копия библиотеки подхватится сборкой.
 #pragma pack()
-// ВНИМАНИЕ: включения обязаны стоять ДО #ifdef MQTT ниже. Если убрать их
-// внутрь, при выключенном MQTT единица трансляции станет пустой, а при
-// включённом - компилятор не увидит объявлений. На этом уже ломался MQTT.cpp.
 #include "MQTT.h"         // clientMQTT, w5200_MQTT, объявления этих функций
 #include "../core/HeatPump.h"     // HP: настройки, датчики, счётчики
 #include "../log/Journal.h"      // journal
@@ -43,7 +40,6 @@
 #include "WebShared.h"    // Socket[]
 
 // ---- M Q T T ----
-#ifdef MQTT    // признак использования MQTT
 static const char MQTTpublish[]={">> %s "};
 static const char MQTTPublishOK[]={"OK\n"};
 static const char MQTTDebugStr[]={" %s %s,"};  // вывод информации при отладке
@@ -78,6 +74,35 @@ static char* nm_add(char *p, char *end, const char *metric, const char *value)
 	memcpy(p, value, lv);  p += lv;
 	*p++ = '\n';
 	*p = '\0';
+	return p;
+}
+
+// Соответствие датчиков температуры полям ThingSpeak и группам НародМон.
+struct PubItem {
+	uint8_t sensor;       // Индекс датчика в HP.sTemp.
+	uint8_t field;        // Номер поля ThingSpeak.
+	bool extended;        // Публиковать только в расширенной группе НародМон.
+};
+
+// Показания, общие для MQTT, НародМон и ThingSpeak.
+static constexpr uint8_t pubTemperatureDigits = 1; // Десятые доли градуса в телеметрии.
+static constexpr PubItem pubOutdoor = { TOUT, 1, false };   // Температура на улице.
+static constexpr PubItem pubIndoor = { TIN, 2, false };     // Температура в помещении.
+static constexpr PubItem pubBoiler = { TBOILER, 3, false }; // Температура в бойлере.
+static constexpr PubItem pubCompressor = { TCOMP, 5, true }; // Температура нагнетания.
+// Порядок температур в пакете ThingSpeak и в группах НародМон.
+static constexpr PubItem pubTemperatures[] = { pubOutdoor, pubIndoor, pubBoiler, pubCompressor };
+
+// Дописывает к пакету НародМон имеющиеся датчики выбранной группы extended.
+// Использует val для одного значения; возвращает конец пакета или NULL при переполнении.
+static char *nm_temperatures(char *p, char *end, char *val, bool extended)
+{
+	for(const auto &item : pubTemperatures) {
+		auto &sensor = HP.sTemp[item.sensor];
+		if(item.extended != extended || !sensor.get_present()) continue;
+		ftoa(val, (float)sensor.get_Temp() / 100.0, pubTemperatureDigits);
+		p = nm_add(p, end, sensor.get_name(), val);
+	}
 	return p;
 }
 
@@ -162,9 +187,7 @@ boolean sendNarodMon2022(boolean debug)
 
 	// Температуры отдаем только с установленных датчиков: get_Temp() у отсутствующего возвращает 0,
 	// и на сервере завелся бы датчик с вечными 0.0 градуса.
-	if(HP.sTemp[TOUT].get_present())    { ftoa(val, (float)HP.sTemp[TOUT].get_Temp()    / 100.0, 1); p = nm_add(p, end, HP.sTemp[TOUT].get_name(), val);    }
-	if(HP.sTemp[TIN].get_present())     { ftoa(val, (float)HP.sTemp[TIN].get_Temp()     / 100.0, 1); p = nm_add(p, end, HP.sTemp[TIN].get_name(), val);     }
-	if(HP.sTemp[TBOILER].get_present()) { ftoa(val, (float)HP.sTemp[TBOILER].get_Temp() / 100.0, 1); p = nm_add(p, end, HP.sTemp[TBOILER].get_name(), val); }
+	p = nm_temperatures(p, end, val, false);
 
 	if(HP.dFC.get_present()) {                       // Инвертор - отдаем частоту
 		ftoa(val, (float)HP.dFC.get_frequency() / 100.0, 2);
@@ -179,7 +202,7 @@ boolean sendNarodMon2022(boolean debug)
 	// Расширенный набор: нагнетание, перегрев, давления, положение ЭРВ, выходная мощность
 	if(HP.clMQTT.get_NarodMonBig())
 	{
-		if(HP.sTemp[TCOMP].get_present()) { ftoa(val, (float)HP.sTemp[TCOMP].get_Temp() / 100.0, 1); p = nm_add(p, end, HP.sTemp[TCOMP].get_name(), val); }
+		p = nm_temperatures(p, end, val, true);
 	#ifdef EEV_DEF
 		// ИМЯ МЕТРИКИ OWERHEAT НЕ МЕНЯТЬ! Опечатка историческая, но переименование заведет
 		// на сервере НОВЫЙ датчик и обнулит всю накопленную историю перегрева.
@@ -308,7 +331,7 @@ enum MQTT_SRC : uint8_t {
 	MQS_FCfreq,     // dFC.get_frequency(), сотые
 	MQS_FCcurrent,  // dFC.get_current(), сотые
 	MQS_FCparam,    // dFC.get_paramFC(param)
-	MQS_SDMparam,   // dSDM.get_paramSDM(param)
+	MQS_SDMparam,   // Показание SdmReading из поля number.
 	MQS_Relay,      // dRelay[number].get_Relay() как "1" или "0"
 	MQS_Error,      // get_errcode()
 	MQS_Overheat,   // dEEV.get_Overheat(), сотые
@@ -333,7 +356,7 @@ struct Mqtt_item {
 	// этапе компоновки, и вся таблица уезжает из flash в SRAM - 345 байт. Та же ловушка
 	// описана у HistorySetup в Config.h.
 	const char *topic;      // имя топика, NULL - спросить у объекта
-	const char *param;      // имя параметра для get_paramFC/get_paramSDM, иначе NULL
+	const char *param;      // имя параметра для get_paramFC, иначе NULL
 	uint8_t group;          // MQTT_GROUP
 	uint8_t src;            // MQTT_SRC
 	uint8_t number;         // индекс датчика или реле
@@ -348,15 +371,15 @@ struct Mqtt_item {
 
 static const Mqtt_item MqttSetup[] = {
 	// ---- базовый набор, шлётся всегда ----
-	{ NULL, /* TOUT */          NULL, MQG_BASE, MQS_Temp,      TOUT,     1, MQC_Always,  0 },
-	{ NULL, /* TIN */           NULL, MQG_BASE, MQS_Temp,      TIN,      1, MQC_Always,  0 },
-	{ NULL, /* TBOILER */       NULL, MQG_BASE, MQS_Temp,      TBOILER,  1, MQC_Always,  0 },
+	{ NULL, /* TOUT */          NULL, MQG_BASE, MQS_Temp,      pubOutdoor.sensor,     pubTemperatureDigits, MQC_Always,  0 },
+	{ NULL, /* TIN */           NULL, MQG_BASE, MQS_Temp,      pubIndoor.sensor,      pubTemperatureDigits, MQC_Always,  0 },
+	{ NULL, /* TBOILER */       NULL, MQG_BASE, MQS_Temp,      pubBoiler.sensor,  pubTemperatureDigits, MQC_Always,  0 },
 	{ "FC",                     NULL, MQG_BASE, MQS_FCfreq,    0,        1, MQC_FC,      0 },
 	{ NULL, /* RCOMP */         NULL, MQG_BASE, MQS_Relay,     RCOMP, MQS_INT, MQC_NoFC, 0 },
 	{ "ERROR",                  NULL, MQG_BASE, MQS_Error,     0,  MQS_INT, MQC_Always,  1 },
 
 	// ---- расширенный набор, get_MqttBig() ----
-	{ NULL, /* TCOMP */         NULL, MQG_BIG,  MQS_Temp,      TCOMP,    1, MQC_Present, 0 },
+	{ NULL, /* TCOMP */         NULL, MQG_BIG,  MQS_Temp,      pubCompressor.sensor,    1, MQC_Present, 0 },
 	{ NULL, /* TCONING */       NULL, MQG_BIG,  MQS_Temp,      TCONING,  1, MQC_Present, 0 },
 	{ NULL, /* TCONOUTG */      NULL, MQG_BIG,  MQS_Temp,      TCONOUTG, 1, MQC_Present, 0 },
 	{ NULL, /* TEVAOUTG */      NULL, MQG_BIG,  MQS_Temp,      TEVAOUTG, 1, MQC_Present, 0 },
@@ -372,9 +395,9 @@ static const Mqtt_item MqttSetup[] = {
 
 #ifdef USE_ELECTROMETER_SDM
 	// ---- электросчётчик, get_MqttSDM120() ----
-	{ "ACPOWER",   sdm_ACPOWER, MQG_SDM,  MQS_SDMparam,  0,  MQS_INT, MQC_Always,  0 },
-	{ "CURRENT",   sdm_CURRENT, MQG_SDM,  MQS_SDMparam,  0,  MQS_INT, MQC_Always,  0 },
-	{ "VOLTAGE",   sdm_VOLTAGE, MQG_SDM,  MQS_SDMparam,  0,  MQS_INT, MQC_Always,  1 },
+	{ "ACPOWER",   NULL, MQG_SDM,  MQS_SDMparam, uint8_t(SdmReading::Power),  MQS_INT, MQC_Always,  0 },
+	{ "CURRENT",   NULL, MQG_SDM,  MQS_SDMparam, uint8_t(SdmReading::Current),  MQS_INT, MQC_Always,  0 },
+	{ "VOLTAGE",   NULL, MQG_SDM,  MQS_SDMparam, uint8_t(SdmReading::Voltage),  MQS_INT, MQC_Always,  1 },
 #endif
 
 	// ---- инвертор, get_MqttFC() и наличие инвертора ----
@@ -451,7 +474,7 @@ static void mqtt_value(const Mqtt_item &it, uint8_t n)
 	case MQS_PowerOUT:  ftoa(t, HP.powerOUT, it.decimals); break;
 	case MQS_COP:       ftoa(t, (float)HP.COP / 100.0, it.decimals); break;
 #ifdef USE_ELECTROMETER_SDM
-	case MQS_SDMparam:  *t = '\0'; HP.dSDM.get_paramSDM((char*)it.param, t); break;
+	case MQS_SDMparam:  HP.dSDM.formatReading(SdmReading(n), t); break;
 	case MQS_COPfull:   ftoa(t, (float)HP.fullCOP / 100.0, it.decimals); break;
 #endif
 #ifdef EEV_DEF
@@ -528,9 +551,8 @@ static boolean mqtt_group_on(uint8_t g)
 MqttResult sendMQTT(boolean debug)
 {
 	HP.clMQTT.clearBuf();                                        // очистить рабочие буфера
-	strcpy(HP.clMQTT.root, "");                                  // корень, к которому приписываются топики
 	if(debug || DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTpublish, HP.clMQTT.get_mqtt_server());
-	HP.clMQTT.get_paramMQTT((char*)mqtt_ID_MQTT, HP.clMQTT.root);
+	strcpy(HP.clMQTT.root, HP.clMQTT.mqttId());
 	strcat(HP.clMQTT.root, "/");
 
 	uint8_t group = MQG_COUNT;        // ни одна пачка ещё не начата
@@ -572,6 +594,20 @@ MqttResult sendMQTT(boolean debug)
 }
 
  
+// Дописывает поля температуры ThingSpeak выбранной группы в буфер topic.
+// Номер поля берётся из таблицы; значения передаются и для отсутствующих датчиков.
+static void thingSpeakTemperatures(char *topic, bool extended)
+{
+	for(const auto &item : pubTemperatures) {
+		if(item.extended != extended) continue;
+		if(*topic) strcat(topic, "&");
+		strcat(topic, "field");
+		_itoa(item.field, topic);
+		strcat(topic, "=");
+		_ftoa(topic, (float)HP.sTemp[item.sensor].get_Temp() / 100.0, pubTemperatureDigits);
+	}
+}
+
 // Отправляет данные на ThingSpeak одним пакетом. debug включает вывод отправляемых данных.
 // Возвращает итог публикации.
 MqttResult sendThingSpeak(boolean debug)
@@ -580,19 +616,13 @@ MqttResult sendThingSpeak(boolean debug)
      HP.clMQTT.clearBuf();   // подготовить рабочие буфера
       // Готовим данные
      strcpy(HP.clMQTT.root,"channels/");  // Название топика едино посылаем одним запросом
-     HP.clMQTT.get_paramMQTT((char*)mqtt_LOGIN_MQTT,HP.clMQTT.root);
+     strcat(HP.clMQTT.root, HP.clMQTT.thingSpeakChannel());
      strcat(HP.clMQTT.root,"/publish/");
-     HP.clMQTT.get_paramMQTT((char*)mqtt_PASSWORD_MQTT,HP.clMQTT.root);
+     strcat(HP.clMQTT.root, HP.clMQTT.thingSpeakKey());
     
      // Формируем данные и посылаем данные  сразу на много полей
-     strcpy(HP.clMQTT.topic,"field1=");
-     strcat(HP.clMQTT.topic,ftoa(HP.clMQTT.temp,(float)HP.sTemp[TOUT].get_Temp()/100.0,1));
- 
-     strcat(HP.clMQTT.topic,"&field2=");
-     strcat(HP.clMQTT.topic,ftoa(HP.clMQTT.temp,(float)HP.sTemp[TIN].get_Temp()/100.0,1));
- 
-     strcat(HP.clMQTT.topic,"&field3=");
-     strcat(HP.clMQTT.topic,ftoa(HP.clMQTT.temp,(float)HP.sTemp[TBOILER].get_Temp()/100.0,1));
+     HP.clMQTT.topic[0] = '\0';
+     thingSpeakTemperatures(HP.clMQTT.topic, false);
 
      strcat(HP.clMQTT.topic,"&field4=");
      if(HP.dFC.get_present())
@@ -605,9 +635,8 @@ MqttResult sendThingSpeak(boolean debug)
          else                              strcat(HP.clMQTT.topic,cZero);  
          }
           
-     strcat(HP.clMQTT.topic,"&field5=");
-     strcat(HP.clMQTT.topic,ftoa(HP.clMQTT.temp,(float)HP.sTemp[TCOMP].get_Temp()/100.0,1));
-         
+     thingSpeakTemperatures(HP.clMQTT.topic, true);
+
      strcat(HP.clMQTT.topic,"&field6=");
      #ifdef EEV_DEF 
      strcat(HP.clMQTT.topic,ftoa(HP.clMQTT.temp,(float)HP.dEEV.get_Overheat()/100.0,1));
@@ -678,5 +707,4 @@ char *get_stateMQTT()
         }
 return (char*)cError;  
 }
-#endif
 

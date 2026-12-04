@@ -24,7 +24,7 @@
 #define Message_h
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
 #include "NotifyQueue.h"                          // очередь ожидающих уведомлений
-#include "../core/ServiceWarnings.h"
+#include "../core/Protections.h"
 
 // Константы
 #define LEN_TEMPBUF      256                // Длина рабочего буфера используемого для работы уведомлений
@@ -126,7 +126,12 @@ class Message
      void    smtpWriteBodyLen(const char *line, uint16_t len);              // То же, но длина задана явно (строка может быть не завершена нулем)
      void    smtpWriteBlock(const char *block);                             // Разобрать готовый многострочный блок и вывести построчно
 
-     char*   get_messageSetting(char *var, char *ret);                      // Получить параметр Уведомления по имени var, результат ДОБАВЛЯЕТСЯ в строку ret
+     // Возвращает адрес получателя письма из текущих настроек.
+     // Аргументов нет, память остаётся во владении Message.
+     const char *mailRecipient() const { return messageSetting.smtp_RCPTTo; }
+     // Возвращает номер получателя SMS из текущих настроек.
+     // Аргументов нет, память остаётся во владении Message.
+     const char *smsRecipient() const { return messageSetting.sms_phone; }
      // Чтение отдельных параметров
      boolean get_fMessageTemp(){return GETBIT(messageSetting.flags,fMessageTemp);}// чтение флага уведомлений Достижение граничной температуры
      boolean get_fMessageLife(){return GETBIT(messageSetting.flags,fMessageLife);}// чтение флага уведомлений Сигнал жизни
@@ -160,6 +165,8 @@ class Message
     void    finishCurrent();                                                 // отправка закончена: следующее из очереди
     // Регистрирует окончательный исход result канала ch и обновляет его серию отказов.
     void noteDelivery(uint8_t ch, NOTIFY_TRY result);
+    boolean smtpAuthenticate();
+    boolean smtpWriteHeaders();
     boolean sendMail();                                                      // Отправить почту
     NOTIFY_TRY sendSMS();                                                    // Отправить SMS через sms.ru
     NOTIFY_TRY sendSMSC();                                                   // Отправить SMS через smsc.ru, smsc.ua
@@ -168,7 +175,7 @@ class Message
     NOTIFY_TRY smsVerdict(boolean ok);                                       // Итог по ответу сервиса: журнал и признак ошибки
     // Транспорт SMTP, все строки завершаются SMTP_CRLF
     void    setRetMail(const char *s);                                       // Скопировать ответ сервера в retMail с гарантированным нулем в конце
-    void    setRetTest(const char *prefix, const char *var, const char *answer); // Собрать ответ на тестовое уведомление с контролем границ retTest
+    void    setRetTest(const char *prefix, const char *recipient, const char *answer); // Собрать ответ на тестовое уведомление с контролем границ retTest
     boolean smtpReadLine(char *buf, uint16_t size, uint32_t timeout);        // Прочитать одну строку ответа до LF, хвостовой CR срезается
     boolean smtpReadReply(uint32_t timeout);                                 // Прочитать ответ целиком (учитывая многострочный), код в smtpCode, текст в retMail
     boolean smtpCmd(const char *cmd, uint32_t timeout);                      // Послать команду и разобрать ответ, true если код < 400

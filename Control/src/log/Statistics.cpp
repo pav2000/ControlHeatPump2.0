@@ -25,11 +25,10 @@
  * единице трансляции. Проверено сверкой размеров методов.
  */
 #include "Statistics.h"
-#include "HistoryTail.h"
 #include "../core/HeatPump.h"     // HP, датчики, PressToTemp
 #include "../hw/Hardware.h"     // eepromI2C, I2C-обёртки
 #include "Journal.h"      // journal
-#include "HistoryBlock.h"   // операции над блоком истории в ОЗУ
+#include "HistoryBuffer.h"  // операции с блоком истории и завершающим буфером выгрузки
 #include "../net/Network.h"      // sendPacketRTOS, sendConstRTOS, переключатели SPI
 #include "../core/Rtos.h"         // _delay, замки шин, Watchdog_AliveHere
 #include "../util/Util.h"         // _itoa, my_atof, int_to_dec_str

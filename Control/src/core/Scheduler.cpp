@@ -24,7 +24,7 @@
  * Проверено сверкой размеров методов.
  */
 #include "Scheduler.h"
-#include "SettingsLegacy.h"   // чтение старых форматов, файл к удалению
+#include "Settings.h"   // чтение старых форматов
 #include "SchedulerCalc.h" // разбор календаря, проверяется на хосте
 #include "Rtos.h"     // TaskSuspendAll
 #include "HeatPump.h"     // HP: профиль, состояние, команды
@@ -384,27 +384,6 @@ int8_t Scheduler::read_region(uint32_t &base, uint16_t &len)
 		base += REC_HDR_SIZE;
 	} else len = SCHEDULER_LEN_OLD;
 	return OK;
-}
-
-// Сверяет CRC данных EEPROM по адресу base и длине len. Возвращает OK либо код отказа.
-int8_t Scheduler::check_crc16_eeprom(uint32_t base, uint16_t len)
-{
-	uint16_t crc2, crc = 0xFFFF;
-	// Буфер статический, а не на стеке: проверка вызывается из веб-задачи
-	// (STACK_vWebX = 170 слов = 680 байт), где 64 байта - заметная доля.
-	// Обслуживание веб-запроса сериализовано семафором, гонки нет.
-	static uint8_t  blk[64];
-	uint16_t i = 0;
-	while(i < len) {
-		uint16_t n = len - i;
-		if(n > sizeof(blk)) n = sizeof(blk);
-		if(readEEPROM_I2C(base + i, blk, n)) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
-		crc = calc_crc16(blk, n, crc);
-		i += n;
-	}
-	if(readEEPROM_I2C(base + i, (byte*)&crc2, sizeof(crc2))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
-	if(crc == crc2) return OK;
-	return ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA);
 }
 
 bool Scheduler::UsesProfile(uint8_t profile)

@@ -1,4 +1,4 @@
-#include "ClimateContext.h"
+#include "ClimateTypes.h"
 /*
  * Copyright (c) 2016-2026 by Pavel Panfilov <firstlast2007@gmail.com>  telegram @pav20000
  * "Народный контроллер 2.0" для тепловых насосов.
@@ -150,9 +150,8 @@ void Profile::initProfile()
 // КЕШ ВСЕХ ПРОФИЛЕЙ В ОЗУ. Пояснение - у объявления ProfileSlot в Profile.h.
 // ---------------------------------------------------------------------------
 
-// Контрольная сумма слота кеша. Считается ровно теми же кусками и в том же
-// порядке, что и get_crc16_mem() для активного профиля, иначе суммы не
-// сойдутся с записанными в EEPROM.
+// Возвращает CRC16 слота кеша sl. Поля обходятся в порядке записи
+// профиля в EEPROM, чтобы суммы совпадали с сохранёнными.
 uint16_t Profile::cache_crc_of(const ProfileSlot &sl)
 {
 	uint16_t crc = 0xFFFF;
@@ -492,48 +491,6 @@ uint8_t Profile::cache_verify(void)
 		if(cache_crc_of(cache[i]) != cache_crc[i]) bad++;
 	}
 	return bad;
-}
-
-uint16_t Profile::get_crc16_mem()  // Расчитать контрольную сумму
-{
-	uint16_t crc = 0xFFFF;
-	crc = calc_crc16((uint8_t*)&dataProfile, sizeof(dataProfile), crc);
-	crc = calc_crc16((uint8_t*)&SaveON, sizeof(SaveON), crc);
-	crc = calc_crc16((uint8_t*)&Cool, sizeof(Cool), crc);
-	crc = calc_crc16((uint8_t*)&Heat, sizeof(Heat), crc);
-	crc = calc_crc16((uint8_t*)&Boiler, sizeof(Boiler), crc);
-	crc = calc_crc16((uint8_t*)&DailySwitch, sizeof(DailySwitch), crc);
-	return crc;
-}
-
-// Проверить контрольную сумму ПРОФИЛЯ в EEPROM для данных на выходе ошибка, длина определяется из заголовка
-int8_t Profile::check_crc16_eeprom(int8_t num)
-{
-  uint16_t i, crc16tmp;
-  byte x;
-  uint16_t crc= 0xFFFF;
-  int32_t adr=I2C_PROFILE_EEPROM+dataProfile.len*num;     // вычислить адрес начала данных
-  
-  if (readEEPROM_I2C(adr, (byte*)&x, sizeof(x))) { HP.raise_Error(ErrorCatalog::Code::kPROFILE_READ, nameHeatPump); return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);}  adr=adr+sizeof(x);              // прочитать заголовок
-  if (x!=0xaa)   return OK;                                                                                                                              // профиль пустой, или его вообще нет, контрольная сумма не актуальна
-  if (readEEPROM_I2C(adr, (byte*)&crc16tmp, sizeof(crc16tmp))) { HP.raise_Error(ErrorCatalog::Code::kPROFILE_READ, nameHeatPump); return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);}  adr=adr+sizeof(crc16tmp);        // прочитать crc16
-  
-  for (i=0;i<dataProfile.len-1-2;i++) {if (readEEPROM_I2C(adr+i, (byte*)&x, sizeof(x))) { HP.raise_Error(ErrorCatalog::Code::kPROFILE_READ, nameHeatPump); return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);}  crc=_crc16(crc,x);} // расчет - записанной в еепром сумму за вычетом заголовка
-  if (crc==crc16tmp) return OK; 
-  else            return err=ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
-}
-// Проверить контрольную сумму в буфере для данных на выходе ошибка, длина определяется из заголовка
-int8_t  Profile::check_crc16_buf(int32_t adr, byte* buf)   
-{
-  uint16_t readCRC, crc=0xFFFF;
-  byte x;
-  memcpy((byte*)&x,buf+adr,sizeof(x)); adr=adr+sizeof(x);                                              // заголовок
-  if (x!=0xaa)   return OK;                                                                           // профиль пустой, или его вообще нет, контрольная сумма не актуальна
-  memcpy((byte*)&readCRC,buf+adr,sizeof(readCRC)); adr=adr+sizeof(readCRC);                            // прочитать crc16
-  // Расчет контрольной суммы
-  crc = calc_crc16(buf + adr, dataProfile.len - 1 - 2, crc);                                           // расчет -2 за вычетом CRC16 из длины и заголовка один байт
-  if (crc==readCRC) return OK; 
-  else              return err=ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA);
 }
 
 // Чтение старых эпох (cache_load_legacy выше) ничего не пишет: по решению владельца

@@ -19,6 +19,7 @@
 #include "Nextion.h"
 #include "../core/HeatPump.h"     // HP, счётчики, PressToTemp
 #include "../log/Journal.h"      // journal
+#include "../net/WebShared.h" // api_text_cat
 #include "Hardware.h"     // Modbus, реле, IPAddress2String
 #include "../core/Rtos.h"         // _delay, замки
 #include "../util/Util.h"         // _itoa/_ftoa/_dtoa, my_atof
@@ -340,7 +341,8 @@ void Nextion::readCommand()
 	if(fUpdate >= 2) Update();
 }
 
-// Обновление информации на дисплее вызывается в цикле
+// Обновляет режим сна, активную страницу и строку состояния Nextion.
+// Аргументов нет, команды уходят на дисплей, fUpdate переходит в штатный режим.
 void Nextion::Update()
 {
 	if(!GETBIT(HP.Option.flags, fNextion)) return;
@@ -363,50 +365,74 @@ void Nextion::Update()
 	}
 
 	if(fUpdate == 0) return;
-	// 2. Вывод в зависимости от страницы
-	if(PageID == NXTID_PAGE_MAIN)  // Обновление данных 0 страницы "Главный экран"
-	{
-		strcat(dptoa(ntemp, HP.sTemp[TIN].get_Temp() / 10, 1), _xB0);
-		setComponentText("t0", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TOUT].get_Temp() / 10, 1), _xB0);
-		setComponentText("t2", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TBOILER].get_Temp() / 10, 1), _xB0);
-		setComponentText("t3", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TEVAING].get_Temp() / 10, 1), _xB0);
-		setComponentText("t4", ntemp);
-		strcat(dptoa(ntemp, HP.FEED /10, 1),_xB0);
-		setComponentText("t5", ntemp);
-		HP.getTargetTempStr(ntemp);
-		uint16_t newcrc = calc_crc16((uint8_t*)ntemp, 4);
-		if(newcrc != Page1crc || fUpdate == 2) {
-			Page1crc = newcrc;
-			strcat(ntemp, _xB0);
-			setComponentText("t1", ntemp);
-		}
-		uint8_t fl = (HP.IsWorkingNow() && HP.get_State() != pSTOPING_HP) | (HP.HeatBoilerUrgently << 1)
+	// Индексы соответствуют NXTID_PAGE_* от главного экрана до профилей.
+	static constexpr void (Nextion::*pages[])() = {
+		&Nextion::updateMainPage,    // Главный экран.
+		nullptr,                    // Меню, только строка состояния.
+		&Nextion::updateNetworkPage, // Сеть.
+		&Nextion::updateSystemPage,  // Система.
+		&Nextion::updateSchemePage,  // Схема ТН.
+		&Nextion::updateHeatPage,    // Отопление и охлаждение.
+		&Nextion::updateBoilerPage,  // ГВС.
+		&Nextion::updateInfoPage,    // О контроллере.
+		&Nextion::updateProfilePage  // Профили.
+	};
+	static_assert(NXTID_PAGE_MAIN == 0 && NXTID_PAGE_MENU == 1 && NXTID_PAGE_NETWORK == 2 &&
+	              NXTID_PAGE_SYSTEM == 3 && NXTID_PAGE_SCHEME == 4 && NXTID_PAGE_HEAT == 5 &&
+	              NXTID_PAGE_BOILER == 6 && NXTID_PAGE_INFO == 7 && NXTID_PAGE_PROFILE == 8,
+	              "Nextion page order");
+	const uint8_t page = PageID;
+	if(page < sizeof(pages) / sizeof(pages[0]) && pages[page]) (this->*pages[page])();
+	StatusLine();
+	fUpdate = 1;
+}
+
+// Показ строки статуса в зависимости от состояния ТН
+// Отправляет команды страницы главного экрана по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateMainPage()
+{
+	strcat(dptoa(ntemp, HP.sTemp[TIN].get_Temp() / 10, 1), _xB0);
+	setComponentText("t0", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TOUT].get_Temp() / 10, 1), _xB0);
+	setComponentText("t2", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TBOILER].get_Temp() / 10, 1), _xB0);
+	setComponentText("t3", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TEVAING].get_Temp() / 10, 1), _xB0);
+	setComponentText("t4", ntemp);
+	strcat(dptoa(ntemp, HP.FEED /10, 1),_xB0);
+	setComponentText("t5", ntemp);
+	HP.getTargetTempStr(ntemp);
+	uint16_t newcrc = calc_crc16((uint8_t*)ntemp, 4);
+	if(newcrc != Page1crc || fUpdate == 2) {
+		Page1crc = newcrc;
+		strcat(ntemp, _xB0);
+		setComponentText("t1", ntemp);
+	}
+	uint8_t fl = (HP.IsWorkingNow() && HP.get_State() != pSTOPING_HP) | (HP.HeatBoilerUrgently << 1)
 #ifdef RBOILER
-					| (HP.dRelay[RBOILER].get_Relay() << 3)
+				| (HP.dRelay[RBOILER].get_Relay() << 3)
 #endif
-					| (HP.get_BackupPower() << 4);
-		if(fUpdate == 2) Page1flags = ~fl;
-		if(fl != Page1flags) {
-			if((fl ^ Page1flags) & (1<<0)) {
-				if(fl & (1<<0)) sendCommand("bt0.val=0");    // Кнопка включения в положение ВКЛ
-				else sendCommand("bt0.val=1");    // Кнопка включения в положение ВЫКЛ
+				| (HP.get_BackupPower() << 4);
+	if(fUpdate == 2) Page1flags = ~fl;
+	if(fl != Page1flags) {
+		if((fl ^ Page1flags) & (1<<0)) {
+			if(fl & (1<<0)) sendCommand("bt0.val=0");    // Кнопка включения в положение ВКЛ
+			else sendCommand("bt0.val=1");    // Кнопка включения в положение ВЫКЛ
 #ifndef NEXTION_SCR0_DIS_ON_OFF
-				if(fUpdate == 2) sendCommand("tsw bt0,1");
+			if(fUpdate == 2) sendCommand("tsw bt0,1");
 #endif
-			}
-			if((fl ^ Page1flags) & (1<<1)) {
-				if(fl & (1<<1)) sendCommand("vis g,1"); else sendCommand("vis g,0");
-			}
+		}
+		if((fl ^ Page1flags) & (1<<1)) {
+			if(fl & (1<<1)) sendCommand("vis g,1"); else sendCommand("vis g,0");
+		}
 #ifdef RBOILER
-			if((fl ^ Page1flags) & (1<<3)) {
-				if(fl & (1<<3)) sendCommand(HP.dRelay[RBOILER].get_Relay() ? "t3.pco=63488" : "t3.pco=65280"); else sendCommand("t3.pco=65535");
-			}
+		if((fl ^ Page1flags) & (1<<3)) {
+			if(fl & (1<<3)) sendCommand(HP.dRelay[RBOILER].get_Relay() ? "t3.pco=63488" : "t3.pco=65280"); else sendCommand("t3.pco=65535");
+		}
 #endif
             if((fl ^ Page1flags) & (1<<4)) {
-#ifdef NEXTION_GENERATOR 
+#ifdef NEXTION_GENERATOR
             	if(fUpdate == 2) {
             		sendCommand("vis bt1,1");  // Показ кнопки работа от генератора
             		sendCommand("tsw bt1,1");
@@ -417,220 +443,246 @@ void Nextion::Update()
 #endif
             }
             Page1flags = fl;
-		}
-	} else if(PageID == NXTID_PAGE_NETWORK)  // Обновление данных первой страницы "СЕТЬ"
-	{
-		if(fUpdate == 2) {
-			/*
-			 Использовать DHCP сервер  -web1
-			 IP адрес контролера  -web2
-			 Маска подсети - web3
-			 Адрес шлюза  - web4
-			 Адрес DNS сервера - web5
-			 Аппаратный mac адрес - web6 */
-			setComponentText("web1", (char*) (HP.get_DHCP() ? _YES_8859 : _NO_8859)); ntemp[0] = '\0';
-			setComponentText("web2", HP.get_network((char*) net_IP, ntemp)); ntemp[0] = '\0';
-			setComponentText("web3", HP.get_network((char*) net_SUBNET, ntemp)); ntemp[0] = '\0';
-			setComponentText("web4", HP.get_network((char*) net_GATEWAY, ntemp)); ntemp[0] = '\0';
-			setComponentText("web5", HP.get_network((char*) net_DNS, ntemp)); ntemp[0] = '\0';
-			setComponentText("web6", HP.get_network((char*) net_MAC, ntemp));
-			/*
-			 Использование паролей - pas1
-			 Имя - pas2 пароль - pas3
-			 Имя - pas4 пароль - pas5 */
-			setComponentText("pas1", (char*) (HP.get_fPass() ? _YES_8859 : _NO_8859));
-			setComponentText("pas2", (char*) NAME_USER); ntemp[0] = '\0';
-			setComponentText("pas3", HP.get_network((char*) net_PASSUSER, ntemp)); ntemp[0] = '\0';
-			setComponentText("pas4", (char*) NAME_ADMIN);
-			setComponentText("pas5", HP.get_network((char*) net_PASSADMIN, ntemp));
-		}
-	} else if(PageID == NXTID_PAGE_SYSTEM)  // Обновление данных 3 страницы "Система"
-	{
-		if(fUpdate == 2) {
-			setComponentText("syst1", (char*) VERSION);
-		}
-		ntemp[0] = '\0';
-		setComponentText("syst2", TimeIntervalToStr(HP.get_uptime(), ntemp));
-		setComponentText("syst3", ResetCause());
-		setComponentText("syst4", HP.IsWorkingNow() ? itoa(HP.num_repeat, ntemp, 10) : (char*) _HP_OFF_8859);
-		setComponentText("syst5", ftoa(ntemp, (float) HP.get_motoHour()->H2 / 60.0, 1));
-		setComponentText("syst6", ftoa(ntemp, (float) HP.get_motoHour()->C2 / 60.0, 1));
-		setComponentText("syst7", itoa(Diag.CPU_LOAD, ntemp, 10));
-		ErrorEvent event;
-		HP.get_errorEvent(event);
-		setComponentText("syst8", event.code == OK ? (char *)"-" : itoa(event.code, ntemp, 10));
-		if(event.code == OK) buffer[0] = '\0';
-		else Encode_UTF8_to_ISO8859_5(buffer, event.text, sizeof(buffer)-1);
-		setComponentText("terr", buffer);
-
-	} else if(PageID == NXTID_PAGE_SCHEME)  // Обновление данных 4 страницы "СХЕМА ТН"
-	{
-		/*
-		 темп на улице - tout
-		 темп в доме - tin
-		 компрессор - tcomp
-		 перегрев - tper
-		 из геоконтура - tevaoutg
-		 в геоконтур - tevaing
-		 из системы отопления - tconoutg
-		 в систему отопления - tconing
-		 */
-		strcat(dptoa(ntemp, HP.sTemp[TOUT].get_Temp() / 10, 1), _xB0);
-		setComponentText("tout", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TIN].get_Temp() / 10, 1), _xB0);
-		setComponentText("tin", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TCOMP].get_Temp() / 10, 1), _xB0);
-		setComponentText("tcomp", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TEVAOUTG].get_Temp() / 10, 1), _xB0);
-		setComponentText("tevaing", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TEVAING].get_Temp() / 10, 1), _xB0);
-		setComponentText("tevaoutg", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TCONOUTG].get_Temp() / 10, 1), _xB0);
-		setComponentText("tconing", ntemp);
-		strcat(dptoa(ntemp, HP.sTemp[TCONING].get_Temp() / 10, 1), _xB0);
-		setComponentText("tconoutg", ntemp);
-
-#ifdef EEV_DEF
-		strcat(dptoa(ntemp, HP.dEEV.get_Overheat() / 10, 1), _xB0);
-		setComponentText("tper", ntemp);
-#else
-		strcat(dptoa(ntemp, 0, 1),_xB0); setComponentText("tper", ntemp);
-#endif
-	} else if(PageID == NXTID_PAGE_HEAT)  // Обновление данных 5 страницы "Отопление/Охлаждение"
-	{
-		/*
-		 установленная Т - tust
-		 Т плюс - plus
-		 Т минус - minus
-		 Отопление вкл - hotin
-		 Отопление выкл - hotout
-		 Охлаждение вкл - coolin
-		 Охлаждение выкл - coolout
-		 СО отключено вкл - coin
-		 СО отключено выкл - coout
-		 Алгоритм Т в доме - alg1
-		 Алгоритм Т обратки - alg2
-		 */
-		HP.getTargetTempStr(ntemp);
-		setComponentText("tust", ntemp);
-		// Состояние системы отопления
-		switch(HP.get_modeHouse()) {
-		case pOFF:
-			sendCommand("vis hotin,0");
-			sendCommand("vis hotout,1");
-			sendCommand("vis coolin,0");
-			sendCommand("vis coolout,1");
-			sendCommand("vis coin,1");
-			sendCommand("vis coout,0");
-			sendCommand("vis alg1,0");
-			sendCommand("vis alg2,0");  // убрать показ алгоритма
-			break;
-		case pHEAT:
-			sendCommand("vis hotin,1");
-			sendCommand("vis hotout,0");
-			sendCommand("vis coolin,0");
-			sendCommand("vis coolout,1");
-			sendCommand("vis coin,0");
-			sendCommand("vis coout,1");
-			switch((RULE_HP) HP.get_ruleHeat()) {
-			case pHYSTERESIS:
-			case pPID:
-				if(HP.get_TargetHeat()) {
-					sendCommand("vis alg1,0");
-					sendCommand("vis alg2,1");
-				}   // цель дом
-				else {
-					sendCommand("vis alg1,1");
-					sendCommand("vis alg2,0");
-				} // цель обратка
-				break;
-			case pHYBRID:
-				sendCommand("vis alg1,0");
-				sendCommand("vis alg2,1");  // цель дом
-				break;
-			default:
-				break;
-			}  // switch((RULE_HP) HP.get_ruleHeat())
-			break;
-		case pCOOL:
-			sendCommand("vis hotin,0");
-			sendCommand("vis hotout,1");
-			sendCommand("vis coolin,1");
-			sendCommand("vis coolout,0");
-			sendCommand("vis coin,0");
-			sendCommand("vis coout,1");
-			switch((RULE_HP) HP.get_ruleCool()) {
-			case pHYSTERESIS:
-			case pPID:
-				if(HP.get_TargetCool()) {
-					sendCommand("vis alg1,0");
-					sendCommand("vis alg2,1");
-				} else {
-					sendCommand("vis alg1,1");
-					sendCommand("vis alg2,0");
-				}
-				break;
-			case pHYBRID:
-				sendCommand("vis alg1,0");
-				sendCommand("vis alg2,1");
-				break;
-			default:
-				break;
-			}  // switch((RULE_HP) HP.get_ruleCool())
-			break;
-			default:
-				break;
-		} // switch ((MODE_HP)HP.get_modeHouse() )
-
-	} else if(PageID == NXTID_PAGE_BOILER)  // Обновление данных 6 страницы "ГВС"
-	{
-		strcat(ftoa(ntemp, (float) HP.sTemp[TBOILER].get_Temp() / 100.0, 1), _xB0);
-		setComponentText("tboiler", ntemp);
-		strcat(ftoa(ntemp, (float) HP.sTemp[TCONOUTG].get_Temp() / 100.0, 1), _xB0);
-		setComponentText("tconoutg", ntemp);
-		strcat(ftoa(ntemp, (float) HP.sTemp[TCONING].get_Temp() / 100.0, 1), _xB0);
-		setComponentText("tconing", ntemp);
-		strcat(ftoa(ntemp, (float) HP.get_boilerTempTarget() / 100.0, 1), "");
-		setComponentText("tustgvs", ntemp);
-		if(HP.get_BoilerON()) sendCommand("gvson.val=1");    // Кнопка включения ГВС в положение ВКЛ
-		else sendCommand("gvson.val=0");                     // Кнопка включения ГВС в положение ВЫКЛ
-
-	} else if(PageID == NXTID_PAGE_INFO) { // Обновление данных 7 страницы "О контроллере"
-		if(fUpdate == 2) {
-			Encode_UTF8_to_ISO8859_5(buffer, CONFIG_NAME, sizeof(buffer)-1);
-			setComponentText("t1", buffer);
-			Encode_UTF8_to_ISO8859_5(buffer, CONFIG_NOTE, sizeof(buffer)-1);
-			setComponentText("t2", buffer);
-		}
-	} else if(PageID == NXTID_PAGE_PROFILE) { // Обновление данных страницы 8 "Профили"
-		if(DBG_ON(DBG_NXT)) { journal.jprintf("#: %u\n", (unsigned)GetTickCount()); }
-		if(HP.Schdlr.IsSchedulerOn()) sendCommand("s.val=1"); else sendCommand("s.val=0");
-		if((HP.IsWorkingNow() && HP.get_State() != pSTOPING_HP)) sendCommand("bt0.val=0");    // Кнопка включения в положение ВКЛ
-		else sendCommand("bt0.val=1");    // Кнопка включения в положение ВЫКЛ
-		if(fUpdate == 2) {
-			Encode_UTF8_to_ISO8859_5(buffer, HP.Schdlr.sch_data.Names[HP.Schdlr.sch_data.Active], sizeof(buffer)-1);
-			setComponentText("trn", buffer);
-			char *lst = HP.Prof.list;
-			int8_t i = 0;
-			for(; i < I2C_PROFIL_NUM; i++) {
-				char *p = strchr(lst, ':');
-				if(p == NULL) break;
-				memcpy(buffer, lst, p - lst);
-				buffer[p - lst] = '\0';
-				Encode_UTF8_to_ISO8859_5(buffer, buffer, sizeof(buffer)-1);
-				setComponentIdxText("t", i, buffer);
-				if(p[1] == '1') sendCommandToComponentIdx("r", "click ", i, 1);
-				lst = p + 3;
-			}
-			sendCommand("click z,0");
-		}
-		if(DBG_ON(DBG_NXT)) { journal.jprintf("##: %u\n", (unsigned)GetTickCount()); }
 	}
-	StatusLine();
-	fUpdate = 1;
 }
 
-// Показ строки статуса в зависимости от состояния ТН
+// Отправляет команды страницы настроек сети по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateNetworkPage()
+{
+	if(fUpdate == 2) {
+		/*
+		 Использовать DHCP сервер  -web1
+		 IP адрес контролера  -web2
+		 Маска подсети - web3
+		 Адрес шлюза  - web4
+		 Адрес DNS сервера - web5
+		 Аппаратный mac адрес - web6 */
+		setComponentText("web1", (char*) (HP.get_DHCP() ? _YES_8859 : _NO_8859)); ntemp[0] = '\0';
+		api_text_cat(ntemp, sizeof(ntemp), "net", net_IP); setComponentText("web2", ntemp); ntemp[0] = '\0';
+		api_text_cat(ntemp, sizeof(ntemp), "net", net_SUBNET); setComponentText("web3", ntemp); ntemp[0] = '\0';
+		api_text_cat(ntemp, sizeof(ntemp), "net", net_GATEWAY); setComponentText("web4", ntemp); ntemp[0] = '\0';
+		api_text_cat(ntemp, sizeof(ntemp), "net", net_DNS); setComponentText("web5", ntemp); ntemp[0] = '\0';
+		api_text_cat(ntemp, sizeof(ntemp), "net", net_MAC); setComponentText("web6", ntemp);
+		/*
+		 Использование паролей - pas1
+		 Имя - pas2 пароль - pas3
+		 Имя - pas4 пароль - pas5 */
+		setComponentText("pas1", (char*) (HP.get_fPass() ? _YES_8859 : _NO_8859));
+		setComponentText("pas2", (char*) NAME_USER); ntemp[0] = '\0';
+		strcpy(ntemp, HP.api_network()->passUser); setComponentText("pas3", ntemp); ntemp[0] = '\0';
+		setComponentText("pas4", (char*) NAME_ADMIN);
+		strcat(ntemp, HP.api_network()->passAdmin); setComponentText("pas5", ntemp);
+	}
+}
+
+// Отправляет команды страницы системы по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateSystemPage()
+{
+	if(fUpdate == 2) {
+		setComponentText("syst1", (char*) VERSION);
+	}
+	ntemp[0] = '\0';
+	setComponentText("syst2", TimeIntervalToStr(HP.get_uptime(), ntemp));
+	setComponentText("syst3", ResetCause());
+	setComponentText("syst4", HP.IsWorkingNow() ? itoa(HP.num_repeat, ntemp, 10) : (char*) _HP_OFF_8859);
+	setComponentText("syst5", ftoa(ntemp, (float) HP.get_motoHour()->H2 / 60.0, 1));
+	setComponentText("syst6", ftoa(ntemp, (float) HP.get_motoHour()->C2 / 60.0, 1));
+	setComponentText("syst7", itoa(Diag.CPU_LOAD, ntemp, 10));
+	ErrorEvent event;
+	HP.get_errorEvent(event);
+	setComponentText("syst8", event.code == OK ? (char *)"-" : itoa(event.code, ntemp, 10));
+	if(event.code == OK) buffer[0] = '\0';
+	else Encode_UTF8_to_ISO8859_5(buffer, event.text, sizeof(buffer)-1);
+	setComponentText("terr", buffer);
+
+}
+
+// Отправляет команды страницы схемы теплового насоса по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateSchemePage()
+{
+	/*
+	 темп на улице - tout
+	 темп в доме - tin
+	 компрессор - tcomp
+	 перегрев - tper
+	 из геоконтура - tevaoutg
+	 в геоконтур - tevaing
+	 из системы отопления - tconoutg
+	 в систему отопления - tconing
+	 */
+	strcat(dptoa(ntemp, HP.sTemp[TOUT].get_Temp() / 10, 1), _xB0);
+	setComponentText("tout", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TIN].get_Temp() / 10, 1), _xB0);
+	setComponentText("tin", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TCOMP].get_Temp() / 10, 1), _xB0);
+	setComponentText("tcomp", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TEVAOUTG].get_Temp() / 10, 1), _xB0);
+	setComponentText("tevaing", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TEVAING].get_Temp() / 10, 1), _xB0);
+	setComponentText("tevaoutg", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TCONOUTG].get_Temp() / 10, 1), _xB0);
+	setComponentText("tconing", ntemp);
+	strcat(dptoa(ntemp, HP.sTemp[TCONING].get_Temp() / 10, 1), _xB0);
+	setComponentText("tconoutg", ntemp);
+
+#ifdef EEV_DEF
+	strcat(dptoa(ntemp, HP.dEEV.get_Overheat() / 10, 1), _xB0);
+	setComponentText("tper", ntemp);
+#else
+	strcat(dptoa(ntemp, 0, 1),_xB0); setComponentText("tper", ntemp);
+#endif
+}
+
+// Отправляет команды страницы климата по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateHeatPage()
+{
+	/*
+	 установленная Т - tust
+	 Т плюс - plus
+	 Т минус - minus
+	 Отопление вкл - hotin
+	 Отопление выкл - hotout
+	 Охлаждение вкл - coolin
+	 Охлаждение выкл - coolout
+	 СО отключено вкл - coin
+	 СО отключено выкл - coout
+	 Алгоритм Т в доме - alg1
+	 Алгоритм Т обратки - alg2
+	 */
+	HP.getTargetTempStr(ntemp);
+	setComponentText("tust", ntemp);
+	// Состояние системы отопления
+	switch(HP.get_modeHouse()) {
+	case pOFF:
+		sendCommand("vis hotin,0");
+		sendCommand("vis hotout,1");
+		sendCommand("vis coolin,0");
+		sendCommand("vis coolout,1");
+		sendCommand("vis coin,1");
+		sendCommand("vis coout,0");
+		sendCommand("vis alg1,0");
+		sendCommand("vis alg2,0");  // убрать показ алгоритма
+		break;
+	case pHEAT:
+		sendCommand("vis hotin,1");
+		sendCommand("vis hotout,0");
+		sendCommand("vis coolin,0");
+		sendCommand("vis coolout,1");
+		sendCommand("vis coin,0");
+		sendCommand("vis coout,1");
+		switch((RULE_HP) HP.get_ruleHeat()) {
+		case pHYSTERESIS:
+		case pPID:
+			if(HP.get_TargetHeat()) {
+				sendCommand("vis alg1,0");
+				sendCommand("vis alg2,1");
+			}   // цель дом
+			else {
+				sendCommand("vis alg1,1");
+				sendCommand("vis alg2,0");
+			} // цель обратка
+			break;
+		case pHYBRID:
+			sendCommand("vis alg1,0");
+			sendCommand("vis alg2,1");  // цель дом
+			break;
+		default:
+			break;
+		}  // switch((RULE_HP) HP.get_ruleHeat())
+		break;
+	case pCOOL:
+		sendCommand("vis hotin,0");
+		sendCommand("vis hotout,1");
+		sendCommand("vis coolin,1");
+		sendCommand("vis coolout,0");
+		sendCommand("vis coin,0");
+		sendCommand("vis coout,1");
+		switch((RULE_HP) HP.get_ruleCool()) {
+		case pHYSTERESIS:
+		case pPID:
+			if(HP.get_TargetCool()) {
+				sendCommand("vis alg1,0");
+				sendCommand("vis alg2,1");
+			} else {
+				sendCommand("vis alg1,1");
+				sendCommand("vis alg2,0");
+			}
+			break;
+		case pHYBRID:
+			sendCommand("vis alg1,0");
+			sendCommand("vis alg2,1");
+			break;
+		default:
+			break;
+		}  // switch((RULE_HP) HP.get_ruleCool())
+		break;
+		default:
+			break;
+	} // switch ((MODE_HP)HP.get_modeHouse() )
+
+}
+
+// Отправляет команды страницы ГВС по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateBoilerPage()
+{
+	strcat(ftoa(ntemp, (float) HP.sTemp[TBOILER].get_Temp() / 100.0, 1), _xB0);
+	setComponentText("tboiler", ntemp);
+	strcat(ftoa(ntemp, (float) HP.sTemp[TCONOUTG].get_Temp() / 100.0, 1), _xB0);
+	setComponentText("tconoutg", ntemp);
+	strcat(ftoa(ntemp, (float) HP.sTemp[TCONING].get_Temp() / 100.0, 1), _xB0);
+	setComponentText("tconing", ntemp);
+	strcat(ftoa(ntemp, (float) HP.get_boilerTempTarget() / 100.0, 1), "");
+	setComponentText("tustgvs", ntemp);
+	if(HP.get_BoilerON()) sendCommand("gvson.val=1");    // Кнопка включения ГВС в положение ВКЛ
+	else sendCommand("gvson.val=0");                     // Кнопка включения ГВС в положение ВЫКЛ
+
+}
+
+// Отправляет команды страницы сведений о контроллере по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateInfoPage()
+{
+	if(fUpdate == 2) {
+		Encode_UTF8_to_ISO8859_5(buffer, CONFIG_NAME, sizeof(buffer)-1);
+		setComponentText("t1", buffer);
+		Encode_UTF8_to_ISO8859_5(buffer, CONFIG_NOTE, sizeof(buffer)-1);
+		setComponentText("t2", buffer);
+	}
+}
+
+// Отправляет команды страницы профилей по состоянию контроллера и fUpdate.
+// Аргументов нет, обновляет компоненты дисплея через последовательный порт.
+void Nextion::updateProfilePage()
+{
+	if(DBG_ON(DBG_NXT)) { journal.jprintf("#: %u\n", (unsigned)GetTickCount()); }
+	if(HP.Schdlr.IsSchedulerOn()) sendCommand("s.val=1"); else sendCommand("s.val=0");
+	if((HP.IsWorkingNow() && HP.get_State() != pSTOPING_HP)) sendCommand("bt0.val=0");    // Кнопка включения в положение ВКЛ
+	else sendCommand("bt0.val=1");    // Кнопка включения в положение ВЫКЛ
+	if(fUpdate == 2) {
+		Encode_UTF8_to_ISO8859_5(buffer, HP.Schdlr.sch_data.Names[HP.Schdlr.sch_data.Active], sizeof(buffer)-1);
+		setComponentText("trn", buffer);
+		char *lst = HP.Prof.list;
+		int8_t i = 0;
+		for(; i < I2C_PROFIL_NUM; i++) {
+			char *p = strchr(lst, ':');
+			if(p == NULL) break;
+			memcpy(buffer, lst, p - lst);
+			buffer[p - lst] = '\0';
+			Encode_UTF8_to_ISO8859_5(buffer, buffer, sizeof(buffer)-1);
+			setComponentIdxText("t", i, buffer);
+			if(p[1] == '1') sendCommandToComponentIdx("r", "click ", i, 1);
+			lst = p + 3;
+		}
+		sendCommand("click z,0");
+	}
+	if(DBG_ON(DBG_NXT)) { journal.jprintf("##: %u\n", (unsigned)GetTickCount()); }
+}
+
 void Nextion::StatusLine()
 {
 	// Вычисление статуса

@@ -33,8 +33,8 @@
  */
 #include "Hardware.h"     // объявления этого модуля, eepromI2C, rtcI2C
 #include "../core/HeatPump.h"     // HP - опрос при инициализации карты
-#include "../core/Rtos.h"         // xI2CSemaphore, SemaphoreTake/Give, Watchdog_AliveHere
-#include "../core/ControlPolicy.h"   // Fault_RelayOffLevel - аварийный хук
+#include "../core/Rtos.h"         // xI2CSemaphore, SemaphoreTake/Give
+#include "Board.h"
 #include "../core/Watchdog.h"     // GPBR_REASON, RESET_*_MARK - причина сброса для Boot_Decide
 #include "../log/Statistics.h"   // card - карта памяти, cid_t, SD_SCK_MHZ
 #include <SerialFlash.h>  // микросхема flash на шине SPI
@@ -78,27 +78,6 @@ int freeHeapReserve()
 	const int bytes = mainStack - heapEnd + mallinfo().fordblks - HEAP_INTERRUPT_RESERVE_BYTES;
 	if(suspended) xTaskResumeAll();
 	return bytes > 0 ? bytes : 0;
-}
-
-// ---- Чтение температуры чипа SAM3X ----
-//http://arduino.cc/forum/index.php/topic,129013.0.html
-#define TEMP_TRANS       (float)(SAM3X_ADC_REF/4096.0)
-#define TEMP_OFFSET      0.80
-#define TEMP_FACTOR      0.00265
-#define TEMP_FIXTEMP     27.0
-float temp_DUE() 
-{
-	adc_enable_channel(ADC, ADC_TEMPERATURE_SENSOR);                                                 // Enable the corresponding channel
-	adc_enable_ts(ADC);                                                                              // Enable the temperature sensor
-	Watchdog_AliveHere();
-	delayMicroseconds(100);
-	adc_start(ADC);                                                                                  // Start the ADC
-	uint32_t timeout = 1000000;
-	while(!(ADC->ADC_ISR & (1 << ADC_TEMPERATURE_SENSOR)) && --timeout) ;   						// Wait for end of conversion
-	uint32_t ulValue = (unsigned int)*(ADC->ADC_CDR + ADC_TEMPERATURE_SENSOR);                              		 // Read the value
-	adc_disable_ts(ADC);
-	adc_disable_channel(ADC, ADC_TEMPERATURE_SENSOR);                                                // Disable the corresponding channel
-	return TEMP_FIXTEMP + (ulValue * TEMP_TRANS - TEMP_OFFSET) / TEMP_FACTOR;
 }
 
 // ---- Включение монитора питания ----
@@ -492,4 +471,27 @@ int8_t save_rec(uint32_t &addr_to, uint16_t tag, const uint8_t *addr_from, uint1
 		addr_to += size;
 	}
 	return OK;
+}
+
+// Возвращает битовую маску отклонений конфигурации SPI по регистрам mr и csr3.
+uint8_t Spi0_Check(uint32_t mr, uint32_t csr3)
+{
+	uint8_t a = 0;
+	if(!(mr & (1UL << 0))) a |= SPI_ANOM_MASTER;                       // MSTR
+	if(mr & (1UL << 1)) a |= SPI_ANOM_VARIABLE;                        // PS
+	if(((mr >> 16) & 0xF) != 0x7) a |= SPI_ANOM_CHANNEL;               // PCS = 0111: выбран канал 3 (активный низкий уровень в поле)
+	if((csr3 & (1UL << 0)) || !(csr3 & (1UL << 1))) a |= SPI_ANOM_MODE; // CPOL = 0 и NCPHA = 1: режим 0
+	if(csr3 & (0xFUL << 4)) a |= SPI_ANOM_BITS;                        // BITS = 0: 8 бит
+	const uint32_t scbr = (csr3 >> 8) & 0xFF;
+	if(scbr < 2 || scbr > 8) a |= SPI_ANOM_SCBR;
+	if(csr3 & (0xFFUL << 24)) a |= SPI_ANOM_DLYBCT;                   // DLYBCT: 32 * DLYBCT / MCK после каждого байта
+	return a;
+}
+
+// Возвращает уровень выключения реле по relay_invert и r4way_invert. is_r4way указывает на выход четырёхходового клапана.
+bool Fault_RelayOffLevel(bool relay_invert, bool r4way_invert, bool is_r4way)
+{
+	bool level = !relay_invert;                // без инверсии реле включается НИЗКИМ уровнем
+	if(r4way_invert && is_r4way) level = !level;
+	return level;
 }

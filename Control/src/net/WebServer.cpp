@@ -20,7 +20,7 @@
 
 #include "WebShared.h"    // Socket[], генерируемые файлы
 #include "WebUpload.h"    // состояние заливки морды
-#include "../core/SettingsImport.h"
+#include "../core/Settings.h"
 #include "../core/HeatPump.h"     // HP - состояние и настройки
 #include "Network.h"      // транспорт, server1
 #include "../core/Rtos.h"         // _delay, SemaphoreTake/Give
@@ -69,9 +69,17 @@ const char* pageUnauthorized      = {"HTTP/1.0 401 Unauthorized\r\nWWW-Authentic
 // открывать собственное окно входа на каждый такой запрос, а тайм-аут закрывал окно раньше, чем его успевали заполнить (и оно появлялось снова).
 // Без заголовка отказ получает сама морда и показывает свой диалог входа (shLogin); окно браузера остаётся для открытия страниц.
 const char* pageUnauthorizedApi   = {"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n"};
-static void sendUnauthorized(uint8_t thread)
+// Отправляет ответ 401 в сокет потока thread, а при отладке пишет причину с IP.
+// Для опроса API сохраняет ответ без запроса Basic Auth. Значения не возвращает.
+static void sendUnauthorized(uint8_t thread, int8_t sock, bool badPassword)
 {
-	// на отказе по паролю строка запроса ещё не разобрана (GetRequestedHttpResource вернул отказ первым действием), на прочих отказах она разобрана и это не API
+	if(DBG_ON(DBG_HTTP)) {
+		uint8_t ip[4];
+		W5100.readSnDIPR(sock, ip);
+		journal.jprintf(badPassword ? "WEB: неверный логин или пароль (%d.%d.%d.%d)\n"
+		                           : "WEB: доступ запрещён (%d.%d.%d.%d)\n",
+		                ip[0], ip[1], ip[2], ip[3]);
+	}
 	sendConstRTOS(thread, strncmp((char*)Socket[thread].inBuf, "GET /api/", 9) == 0 ? pageUnauthorizedApi : pageUnauthorized);
 }
 const char* NO_STAT               = {"Statistics are not supported in the firmware"};
@@ -136,6 +144,7 @@ static bool closeSocketRTOS(uint8_t thread)
 }
 
 // Обслуживает запросы веб-потока thread и освобождает обработанные сокеты.
+// Работает с буферами указанного потока, значения не возвращает.
 void web_server(uint8_t thread)
 {
 	int32_t len;
@@ -256,25 +265,13 @@ void web_server(uint8_t thread)
 								"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: HEAD, OPTIONS, GET, POST\r\nAccess-Control-Allow-Headers: Overwrite, Content-Type, Cache-Control, Title\r\n\r\n");
 						break;
 					}
-					case UNAUTHORIZED: {
+					case UNAUTHORIZED:
 xUNAUTHORIZED:
-						if(DBG_ON(DBG_HTTP)) {
-							uint8_t ip[4];
-							W5100.readSnDIPR(sock, ip);
-							journal.jprintf("WEB: доступ запрещён (%d.%d.%d.%d)\n", ip[0], ip[1], ip[2], ip[3]);
-						}
-						sendUnauthorized(thread);
+						sendUnauthorized(thread, sock, false);
 						break;
-					}
-					case BAD_LOGIN_PASS: {
-						if(DBG_ON(DBG_HTTP)) {
-							uint8_t ip[4];
-							W5100.readSnDIPR(sock, ip);
-							journal.jprintf("WEB: неверный логин или пароль (%d.%d.%d.%d)\n", ip[0], ip[1], ip[2], ip[3]);
-						}
-						sendUnauthorized(thread);
+					case BAD_LOGIN_PASS:
+						sendUnauthorized(thread, sock, true);
 						break;
-					}
 
 					default:
 						if(DBG_ON(DBG_HTTP)) journal.jprintf_time("WEB: неизвестный тип запроса %d\n", (int)Socket[thread].http_req_type);
@@ -389,14 +386,32 @@ static void webTestSpi(uint8_t thread)
 	                (unsigned) t.reg8_ns, (unsigned) t.reg16_ns, (unsigned) t.open_us, (unsigned) t.read16_ns, (unsigned) sdBusyMaxMs);
 }
 
-// Отправляет файл filename с выбранного носителя или генерирует его для сокета потока thread.
-void readFileSD(char *filename, uint8_t thread)
+// Передаёт файл через сокет thread, начиная с hl готовых байтов HTTP-заголовка.
+// failed проверяет ошибку носителя до отправки блока; возвращается итог последнего чтения.
+template<class File, class Failed>
+static int sendWebFile(uint8_t thread, File &file, uint16_t hl, Failed failed)
 {
-	int n;
-	SdFile webFile;
-	SD_ReadMode();                            // многоблочное чтение SD по настройке; отказ CMD18 - в журнал
-	// Реализация функционала подмены для имен файлов по типу: plan[HPscheme].png -> plan2.png
+	spiBusDeselectAll();
+	for(;;) {
+		uint32_t start = micros();
+		const int count = file.read(Socket[thread].outBuf + hl, sizeof(Socket[thread].outBuf) - hl);
+		StatAcc_Add(&webStat.fileRead, micros() - start);
+		if(failed(count, hl) || (count <= 0 && hl == 0)) return count;
+		start = micros();
+		const int sent = sendBufferRTOS(thread, (byte*)Socket[thread].outBuf, hl + (count > 0 ? count : 0));
+		StatAcc_Add(&webStat.fileSend, micros() - start);
+		hl = 0;
+		if(sent == 0 || count <= 0) return count;
+		spiBusDeselectAll();
+	}
+}
+
+// Подставляет номер схемы в filename и сохраняет суффикс имени.
+// Результат записывается в исходный буфер, возвращаемого значения нет.
+static void resolveWebFilename(char *filename)
+{
 	char *str;
+	// Реализация функционала подмены для имен файлов по типу: plan[HPscheme].png -> plan2.png
 	WEB_STORE_DEBUG_INFO(11);
 	if((str = strchr(filename, '[')) != NULL) // скобка найдена надо обрабатывать
 	{
@@ -410,24 +425,31 @@ void readFileSD(char *filename, uint8_t thread)
 			} else if(DBG_ON(DBG_HTTP)) journal.jprintf_time("HTTP API: нет закрывающей скобки\n"); // нет закрывающейся скобки
 		}
 	}
+}
 
+// Обрабатывает создаваемые файлы, историю и диагностические ресурсы.
+// Принимает изменяемое имя, поток thread и объект SD. Возвращает true, если ресурс обработан.
+static bool sendGeneratedWebFile(char *filename, uint8_t thread, SdFile &webFile)
+{
+	char *str;
+	int n;
 	// В начале обрабатываем генерируемые файлы (для выгрузки из контроллера)
-	if(strcmp(filename, "state.txt") == 0) { get_txtState(thread, true); return; }
+	if(strcmp(filename, "state.txt") == 0) { get_txtState(thread); return true; }
 	if(strncmp(filename, "settings", 8) == 0) {
 		filename += 8;
-		if(strcmp(filename, ".txt") == 0) {	get_txtSettings(thread); return; }
+		if(strcmp(filename, ".txt") == 0) {	get_txtSettings(thread); return true; }
 		else if(strcmp(filename, ".bin") == 0) {
 			get_binSettings(thread);
-			return;
+			return true;
 		}
 		else if(strcmp(filename, "_eeprom.bin") == 0) {   // кнопка "Прочитать всю EEPROM"
 			get_binEEPROM(thread);
-			return;
+			return true;
 		}
 		filename -= 8;
 	}
-	if(strcmp(filename, "chart.csv") == 0) { get_csvChart(thread); return; }
-	if(strcmp(filename, "journal.txt") == 0) { get_txtJournal(thread); return; }
+	if(strcmp(filename, "chart.csv") == 0) { get_csvChart(thread); return true; }
+	if(strcmp(filename, "journal.txt") == 0) { get_txtJournal(thread); return true; }
 	if(strncmp(filename, stats_file_start, sizeof(stats_file_start)-1) == 0) { // Файл статистики, stats_yyyy.dat, stats_yyyy.csv
 		WEB_STORE_DEBUG_INFO(12);
 	    strcpy(Socket[thread].outBuf, WEB_HEADER_OK_CT);
@@ -445,7 +467,7 @@ void readFileSD(char *filename, uint8_t thread)
 		} else {
 			sendPacketRTOS(thread, (byte*)Socket[thread].outBuf, strlen(Socket[thread].outBuf));
 		}
-		return;
+		return true;
 	}
 	const char *hpfx = strncmp(filename, history2_file_start, sizeof(history2_file_start)-1) == 0 ? history2_file_start :
 	                   strncmp(filename, history_file_start, sizeof(history_file_start)-1) == 0 ? history_file_start : NULL;
@@ -480,7 +502,7 @@ void readFileSD(char *filename, uint8_t thread)
 				sendPacketRTOS(thread, (byte*)Socket[thread].outBuf, strlen(Socket[thread].outBuf));
 			}
 	    }
-		return;
+		return true;
 	}
 	if(strncmp(filename, "TEST.", 5) == 0) {
 		WEB_STORE_DEBUG_INFO(14);
@@ -520,8 +542,19 @@ void readFileSD(char *filename, uint8_t thread)
 			sendConstRTOS(thread, HEADER_FILE_WEB);
 			webTestSpi(thread);
 		}
-		return;
+		return true;
 	}
+	return false;
+}
+
+// Отправляет файл filename с выбранного носителя или генерирует его.
+// Ответ передаёт в сокет потока thread, значение не возвращает.
+void readFileSD(char *filename, uint8_t thread)
+{
+	SdFile webFile;
+	SD_ReadMode();                            // многоблочное чтение SD по настройке; отказ CMD18 - в журнал
+	resolveWebFilename(filename);
+	if(sendGeneratedWebFile(filename, thread, webFile)) return;
 
 // ---- загрузка файла ----
 	// Разбираемся откуда грузить надо (три варианта)
@@ -553,19 +586,7 @@ xFileFound:
 			// Заголовок кладётся в начало буфера, файл читается следом, первый кусок уходит вместе с заголовком (экономит RTT на ACK заголовка)
 			uint16_t hl = Web_HeaderToBuf(Socket[thread].outBuf, sizeof(Socket[thread].outBuf), webFileHeader(filename));
 			if(hl == 0) sendConstRTOS(thread, webFileHeader(filename));   // заголовок не поместился - отдельным пакетом, как раньше
-			spiBusDeselectAll();
-			for(;;) {
-				uint32_t t1 = micros();
-				n = webFile.read(Socket[thread].outBuf + hl, sizeof(Socket[thread].outBuf) - hl);
-				StatAcc_Add(&webStat.fileRead, micros() - t1);
-				if(n <= 0 && hl == 0) break;
-				t1 = micros();
-				const int sent = sendBufferRTOS(thread, (byte*) (Socket[thread].outBuf), hl + (n > 0 ? n : 0));   // пустой файл - уходит один заголовок
-				StatAcc_Add(&webStat.fileSend, micros() - t1);
-				hl = 0;
-				if(sent == 0 || n <= 0) break;
-				spiBusDeselectAll();
-			} // for
+			const int n = sendWebFile(thread, webFile, hl, [](int, uint16_t) { return false; });
 			if(n < 0) journal.jprintf("Read SD error (%d,%d)!\n", card.cardErrorCode(), (int)(card.cardErrorData()));
 			spiBusDeselectAll();
 			webFile.close();
@@ -590,24 +611,12 @@ xFileFound:
 				// При обрыве чтения браузер увидит, что тело короче обещанного.
 				hl -= 2; // заменить последний пустой CRLF полем длины
 				hl += m_snprintf(buffer + hl, capacity - hl, "Content-Length: %u\r\n\r\n", (unsigned)ff.size());
-				spiBusDeselectAll();
-				for(;;) {
-					uint32_t t1 = micros();
-					n = ff.read(Socket[thread].outBuf + hl, sizeof(Socket[thread].outBuf) - hl);
-					StatAcc_Add(&webStat.fileRead, micros() - t1);
-					if(n == 0 && ff.available()) {
-						journal.jprintf("SPI flash: file read error\n");
-						if(hl) sendConstRTOS(thread, flashError);
-						break;
-					}
-					if(n <= 0 && hl == 0) break;
-					t1 = micros();
-					const int sent = sendBufferRTOS(thread, (byte*) (Socket[thread].outBuf), hl + (n > 0 ? n : 0));
-					StatAcc_Add(&webStat.fileSend, micros() - t1);
-					hl = 0;
-					if(sent == 0 || n <= 0) break;
-					spiBusDeselectAll();                          // после отдачи страницы в сеть (замок отпускался) - снова все CS вверх
-				} // for
+				sendWebFile(thread, ff, hl, [&](int count, uint16_t headerSize) {
+					if(count != 0 || !ff.available()) return false;
+					journal.jprintf("SPI flash: file read error\n");
+					if(headerSize) sendConstRTOS(thread, flashError);
+					return true;
+				});
 			} else {
 				if(status != SerialFlashStatus::NotFound) {
 					journal.jprintf("SPI flash: %s (%d)\n",

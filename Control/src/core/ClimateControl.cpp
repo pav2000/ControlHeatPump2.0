@@ -18,8 +18,26 @@
 // Расчёт запросов отопления, охлаждения и ГВС с общей компрессорной частью.
 // Различия запросов и защит сохранены; равносильность проверяется независимыми эталонами.
 #include "ClimateControl.h"
-#include "HeatingCircuit.h"
+#include "Hydraulics.h"
 #include <stdlib.h>   // abs
+
+// Таблица коротких меток TYPE_RET_HP для журнала и интерфейса.
+static const char * const codeRet[] ={ "none","MinPause","Bh1","Bh2","Bh3","Bh4","Bh5","Bh22","Bp3","Bp1","Bp2","Bp6","Bp7","Bp8","Bp9","Bp5","Bp10","Bp11","Bp12","Bp14","Bp16","Bp17","Bp18","Bp19","Bp20","Bp21","Bp22", "Bp23","Bp24","Bp25","Bp26","Bp27","Bp28","Bp29","Bdis","Bgen",\
+                       "Hh3","Hh1","Hh2","Hh13","Hh4","Hp3","Hp1","Hp2","Hp6","Hp7","Hp8","Hp9","Hp5","Hp10","Hp11","Hp12","Hp15","Hp16","Hp17","Hp18","Hp19","Hp20","Hp21","Hp23","Hp24","Hp25","Hp26","Hp27","Hp28","Hp29",\
+                       "Ch3","Ch1","Ch2","Ch13","Ch4","Cp3","Cp1","Cp2","Cp6","Cp7","Cp8","Cp9","Cp5","Cp10","Cp11","Cp12","Cp15","Cp16","Cp17","Cp18","Cp19","Cp20","Cp21","Cp23","Cp24","Cp25","Cp26","Cp27","Cp28","Cp29","null"};
+
+// Размер таблицы меток точек возврата автоматики.
+#define CODE_RET_COUNT   (sizeof(codeRet) / sizeof(codeRet[0]))
+
+static_assert((int)CODE_RET_COUNT >= (int)pEND18,
+              "codeRet[] короче перечисления TYPE_RET_HP");
+
+// Возвращает описание точки возврата ret или «?» за границей таблицы.
+const char *Ret_Text(uint8_t ret)
+{
+	if(ret >= CODE_RET_COUNT) return "?";
+	return codeRet[ret];
+}
 
 // updatePID объявлена в HeatPump.h, но тащить сюда весь god-object незачем:
 // нужна ровно одна функция, и она свободная.

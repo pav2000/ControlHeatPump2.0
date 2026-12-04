@@ -150,101 +150,6 @@ static boolean mail_has_ctrl(const char *s)
 	return false;
 }
 
-// Получить параметр Уведомления по имени var, результат ДОБАВЛЯЕТСЯ в строку ret
-char* Message::get_messageSetting(char *var, char *ret)
-{
-	if(strcmp(var, mess_MAIL) == 0) {
-		if(GETBIT(messageSetting.flags, fMail)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MAIL_AUTH) == 0) {
-		if(GETBIT(messageSetting.flags, fMailAUTH)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MAIL_INFO) == 0) {
-		if(GETBIT(messageSetting.flags, fMailInfo)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_SMS) == 0) {
-		if(GETBIT(messageSetting.flags, fSMS)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_RESET) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageReset)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_ERROR) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageError)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_LIFE) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageLife)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_TEMP) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageTemp)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_SD) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageSD)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_MESS_WARNING) == 0) {
-		if(GETBIT(messageSetting.flags, fMessageWarning)) return strcat(ret, (char*) cOne);
-		else return strcat(ret, (char*) cZero);
-	} else if(strcmp(var, mess_SMTP_SERVER) == 0) {
-		return strcat(ret, messageSetting.smtp_server);
-	} else if(strcmp(var, mess_SMTP_IP) == 0) {
-		return strcat(ret, IPAddress2String(messageSetting.smtp_serverIP));
-	} else if(strcmp(var, mess_SMTP_PORT) == 0) {
-		return _itoa(messageSetting.smtp_port, ret);
-	} else if(strcmp(var, mess_SMTP_LOGIN) == 0) {
-		return strcat(ret, messageSetting.smtp_login);
-	} else if(strcmp(var, mess_SMTP_PASS) == 0) {
-		return strcat(ret, messageSetting.smtp_password);
-	} else if(strcmp(var, mess_SMTP_MAILTO) == 0) {
-		return strcat(ret, messageSetting.smtp_MailTo);
-	} else if(strcmp(var, mess_SMTP_RCPTTO) == 0) {
-		return strcat(ret, messageSetting.smtp_RCPTTo);
-	} else if(strcmp(var, mess_SMS_SERVICE) == 0) {
-		return web_fill_tag_select(ret, SMS_SERVICE_WEB_SELECT, messageSetting.sms_service);
-	} else if(strcmp(var, mess_SMS_IP) == 0) {
-		return strcat(ret, IPAddress2String(messageSetting.sms_serviceIP));
-	} else if(strcmp(var, mess_SMS_PHONE) == 0) {
-		return strcat(ret, messageSetting.sms_phone);
-	} else if(strcmp(var, mess_SMS_P1) == 0) { // первый параметр для отправки смс
-		return strcat(ret, messageSetting.sms_p1);
-	} else if(strcmp(var, mess_SMS_P2) == 0) { // второй параметр для отправки смс
-		return strcat(ret, messageSetting.sms_p2);
-	} else if(strcmp(var, mess_SMS_NAMEP1) == 0) {
-		switch(messageSetting.sms_service)  // описание первого параметра для отправки смс
-		{
-		case pSMS_RU:
-			return strcat(ret, (char*) "API ID");
-			break;
-		default:
-			return strcat(ret, (char*) "Login");
-			break; // Этого не должно быть, но если будет то установить по умолчанию
-		}
-	} else if(strcmp(var, mess_SMS_NAMEP2) == 0) {
-		switch(messageSetting.sms_service)   // описание второго параметра для отправки смс
-		{
-		case pSMS_RU:
-			return strcat(ret, (char*) "none");
-			break;
-		default:
-			return strcat(ret, (char*) "Password");
-			break; // Этого не должно быть, но если будет то установить по умолчанию
-		}
-	} else if(strcmp(var, mess_MESS_TIN) == 0) {
-		_dtoa(ret, messageSetting.mTIN, 2);
-		return ret;
-	} else if(strcmp(var, mess_MESS_TBOILER) == 0) {
-		_dtoa(ret, messageSetting.mTBOILER, 2);
-		return ret;
-	} else if(strcmp(var, mess_MESS_TCOMP) == 0) {
-		_dtoa(ret, messageSetting.mTCOMP, 2);
-		return ret;
-	} else if(strcmp(var, mess_MAIL_RET) == 0) {
-		if(busy()) return strcat(ret, (char*) "wait response");                // В зависимости готов ответ или нет
-		else return strcat(ret, retTest);
-	} else if(strcmp(var, mess_SMS_RET) == 0) {
-		if(busy()) return strcat(ret, (char*) "wait response");                // В зависимости готов ответ или нет
-		else return strcat(ret, retTest);
-	} else return strcat(ret, (char*) cInvalid);
-
-}
 // Записывает настройки уведомлений с адреса adr. Возвращает следующий адрес или код ошибки.
 int32_t Message::save(int32_t adr)
 {
@@ -288,14 +193,13 @@ void Message::setRetMail(const char *s)
 	retMail[LEN_RETMAIL - 1] = '\0';   // strncpy не терминирует строку, если источник не короче лимита
 }
 
-// Собрать ответ на тестовое уведомление: <prefix><значение параметра var>\nОтвет: <answer>
+// Собрать ответ на тестовое уведомление: <prefix><адрес или номер получателя>\nОтвет: <answer>
 // Сборка идёт с контролем границ: цепочка strcpy/strcat при длинном ответе сервера
 // вылезла бы за retTest[LEN_RETTEST] и затёрла бы соседние поля класса.
-void Message::setRetTest(const char *prefix, const char *var, const char *answer)
+void Message::setRetTest(const char *prefix, const char *recipient, const char *answer)
 {
 	uint16_t n;
-	m_snprintf(retTest, sizeof(retTest), "%s", prefix);
-	get_messageSetting((char*) var, retTest);   // адрес получателя / номер телефона ДОБАВЛЯЕТСЯ в строку
+	m_snprintf(retTest, sizeof(retTest), "%s%s", prefix, recipient);
 	retTest[sizeof(retTest) - 1] = '\0';
 	n = strlen(retTest);
 	m_snprintf(retTest + n, sizeof(retTest) - n, "\nОтвет: %s", answer);
@@ -604,7 +508,7 @@ boolean Message::sendMessage()  // запуск из 0 потока
   {
     boolean ok = sendMail(); // Формирование ответа
     for (i = 0; i < strlen(retMail); i++) if (retMail[i] == '=') retMail[i] = ':'; // замена знака = на : т.к. это запрещенный знак в запросах
-    setRetTest(ok ? "Тестовое письмо отправлено на " : "Тестовое письмо НЕ отправлено на ", mess_SMTP_RCPTTO, retMail);
+    setRetTest(ok ? "Тестовое письмо отправлено на " : "Тестовое письмо НЕ отправлено на ", mailRecipient(), retMail);
     // Ошибка с кодом 4xx или обрыв связи (smtpCode == 0) - временная, при 5xx нужна правка настроек
     const auto result = Notify_TryResult(ok, smtpCode < 500, test);
     if(!test) noteDelivery(NCH_MAIL, result);
@@ -631,7 +535,7 @@ boolean Message::sendMessage()  // запуск из 0 потока
         r = NTRY_FAIL;
         break;
     }
-    setRetTest(r == NTRY_OK ? "Тестовое SMS отправлено на номер " : "Тестовое SMS НЕ отправлено на номер ", mess_SMS_PHONE, retSMS);
+    setRetTest(r == NTRY_OK ? "Тестовое SMS отправлено на номер " : "Тестовое SMS НЕ отправлено на номер ", smsRecipient(), retSMS);
     const auto result = Notify_TryResult(r == NTRY_OK, r == NTRY_RETRY, test);
     if(!test) noteDelivery(NCH_SMS, result);
     sendCh = Notify_AfterTry(sendCh, NCH_SMS, result);
@@ -655,27 +559,19 @@ boolean Message::sendMessage()  // запуск из 0 потока
 }
 
 // ---- Отправить почту ----
+// Отправляет текущее уведомление, возвращает true после приёма сервером.
+// Аргументов нет, использует настройки SMTP и сетевой семафор.
 // Диалог ведется строго по RFC 5321/5322: EHLO с адресным литералом, конверт без пробела после
 // двоеточия, тело завершается CRLF.CRLF, 8-битное тело объявляется через MIME и BODY=8BITMIME.
 // Благодаря этому письмо принимает любой стандартный сервер и послабления на стороне реле
 // (smtpd_forbid_bare_newline, отказ от reject_non_fqdn_helo_hostname) не нужны.
 boolean Message::sendMail()
 {
-	// ВСЕ переменные объявляются здесь: ниже используется переход на единую точку выхода smtp_error
-	static const char dowNames[] = "SunMonTueWedThuFriSat";
-	static const char monNames[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	static uint16_t msgIdCnt = 0;
-	const char *stage = "connect";       // на каком этапе оборвался сеанс, попадает в журнал и в retMail
-	const char *type;                    // тип уведомления для темы письма
-	const char *dom;                     // домен отправителя для Message-ID
-	IPAddress ip;                        // собственный адрес контроллера, для приветствия EHLO
-	IPAddress oldIP;                     // адрес сервера из кеша, чтобы заметить его смену
-	IPAddress zeroIP(0, 0, 0, 0);
-	boolean connected, nonAscii;
-	uint16_t i;
+	const char *stage = "connect";       // Этап для диагностики и журнала.
+	IPAddress ip, oldIP;
+	const IPAddress zeroIP(0, 0, 0, 0);
+	boolean connected;
 	int n;
-	uint32_t ut;
-	char dowName[4], monName[4];
 
 	setRetMail("");                      // Обнулить ошибку
 	txLen = 0;
@@ -742,37 +638,9 @@ boolean Message::sendMail()
 		if(!smtpCmd(tempBuf, SMTP_TO_COMMAND)) goto smtp_error;
 	}
 
-	// 4. Авторизация. Механизм выбирается по ответу EHLO: PLAIN укладывается в один обмен вместо трех,
-	//    но предлагают его не все серверы. Защиты ни один из них не дает - base64 это не шифрование.
-	if(GETBIT(messageSetting.flags, fMailAUTH))
-	{
+	if(GETBIT(messageSetting.flags, fMailAUTH)) {
 		stage = "AUTH";
-		if(GETBIT(smtpCaps, fSMTP_AUTH_PLAIN)) {
-			// AUTH PLAIN: <NUL>логин<NUL>пароль в base64, RFC 4616. Собираем вручную - в строке есть нули
-			n = 0;
-			mailBuf[n++] = '\0';
-			i = strlen(messageSetting.smtp_login);  memcpy(mailBuf + n, messageSetting.smtp_login, i);    n += i;
-			mailBuf[n++] = '\0';
-			i = strlen(messageSetting.smtp_password); memcpy(mailBuf + n, messageSetting.smtp_password, i); n += i;
-			strcpy(tempBuf, "AUTH PLAIN ");
-			base64_encode(tempBuf + strlen(tempBuf), mailBuf, n);
-			memset(mailBuf, 0, n);        // не оставлять пароль открытым текстом в общем буфере веб-сервера
-			JOURNAL("> AUTH PLAIN <hidden>\n");
-			if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) goto smtp_error;
-		} else if(GETBIT(smtpCaps, fSMTP_AUTH_LOGIN)) {
-			if(!smtpCmd("AUTH LOGIN", SMTP_TO_COMMAND)) goto smtp_error;
-			base64_encode(tempBuf, messageSetting.smtp_login, strlen(messageSetting.smtp_login));         // Послать логин
-			JOURNAL("> <login hidden>\n");
-			if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) goto smtp_error;
-			base64_encode(tempBuf, messageSetting.smtp_password, strlen(messageSetting.smtp_password));   // Послать пароль
-			JOURNAL("> <password hidden>\n");
-			if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) goto smtp_error;
-		} else {
-			// Обычно так отвечает сервер, требующий STARTTLS до авторизации, а TLS контроллер не умеет
-			setRetMail("Server offers no AUTH PLAIN/LOGIN");
-			smtpCode = 500;                        // постоянная ошибка: повторять бессмысленно, нужна правка настроек
-			goto smtp_error;
-		}
+		if(!smtpAuthenticate()) goto smtp_error;
 	}
 
 	// 5. Конверт. RFC 5321 4.1.1.2: пробела после двоеточия быть не должно
@@ -788,67 +656,8 @@ boolean Message::sendMail()
 	stage = "DATA";
 	if(!smtpCmd("DATA", SMTP_TO_DATA_INIT) || smtpCode != 354) goto smtp_error;
 
-	// 6. Заголовки письма. С этого места и до завершающей точки вывод идет ТОЛЬКО через
-	//    smtpWriteBody(): он гарантирует CRLF, экранирование ведущей точки и предел длины строки.
 	stage = "headers";
-	// Date - свой, чтобы почтовые клиенты показывали время события, а не время получения (RFC 5322 3.3)
-	ut = rtcSAM3X8.unixtime();
-	memcpy(dowName, dowNames + (uint8_t)(((ut / 86400UL) + 4) % 7) * 3, 3); dowName[3] = '\0'; // 01.01.1970 - четверг
-	i = rtcSAM3X8.get_months(); if(i < 1 || i > 12) i = 1;
-	memcpy(monName, monNames + (i - 1) * 3, 3); monName[3] = '\0';
-	m_snprintf(tempBuf, LEN_TEMPBUF, "Date: %s, %d %s %d %02d:%02d:%02d %c%02d00",
-	           dowName, rtcSAM3X8.get_days(), monName, rtcSAM3X8.get_years(),
-	           rtcSAM3X8.get_hours(), rtcSAM3X8.get_minutes(), rtcSAM3X8.get_seconds(),
-	           TIME_ZONE < 0 ? '-' : '+', TIME_ZONE < 0 ? -(TIME_ZONE) : TIME_ZONE);
-	smtpWriteBody(tempBuf);
-	// Message-ID - без него почтовые клиенты не связывают ответы в цепочку (RFC 5322 3.6.4)
-	dom = strchr(messageSetting.smtp_MailTo, '@');
-	m_snprintf(tempBuf, LEN_TEMPBUF, "Message-ID: <%u.%u@%s>", (unsigned int)(ut), ++msgIdCnt, dom ? dom + 1 : "heatpump.local");
-	smtpWriteBody(tempBuf);
-	m_snprintf(tempBuf, LEN_TEMPBUF, "From: <%s>", messageSetting.smtp_MailTo);
-	smtpWriteBody(tempBuf);
-	m_snprintf(tempBuf, LEN_TEMPBUF, "To: <%s>", messageSetting.smtp_RCPTTo);
-	smtpWriteBody(tempBuf);
-	// Тема письма
-	switch((int) cur().ms)   // Заголовок уведомления - добавляем тип уведомления
-	{
-	case pMESSAGE_NONE:		type = "";			break;                     // Нет уведомлений
-	case pMESSAGE_TESTMAIL:	type = "TESTMAIL";	break;                     // Тестовое почта
-	case pMESSAGE_TESTSMS:	type = "TESTSMS";	break;                     // Тестовое смс
-	case pMESSAGE_RESET:	type = "RESET";		break;                     // Уведомление Сброс
-	case pMESSAGE_ERROR:	type = "ERROR";		break;                     // Уведомление Ошибка
-	case pMESSAGE_LIFE:		type = "LIFE";		break;                     // Уведомление Сигнал жизни
-	case pMESSAGE_TEMP:		type = "TEMP";		break;                     // Уведомление Достижение граничной температуры
-	case pMESSAGE_SD:		type = "ERROR SD";	break;                     // Уведомление "Проблемы с sd картой"
-	case pMESSAGE_WARNING:	type = "WARNING";	break;                     // Уведомление "Прочие уведомления"
-	default:
-		setRetMail("Unknown message type");
-		smtpCode = 500;                    // постоянная ошибка: повторять бессмысленно
-		goto smtp_error;
-	}
-	// Тема ограничена 150 байтами: после base64 она вырастет на треть и должна уместиться в tempBuf
-	if(*type) n = m_snprintf(mailBuf, 151, "Controller %s - %s", nameHeatPump, type);
-	else      n = m_snprintf(mailBuf, 151, "Controller %s", nameHeatPump);   // без висящего дефиса
-	// Если обрезка попала внутрь многобайтного символа utf-8 - отбросить незаконченную последовательность
-	i = n;
-	while(i > 0 && (mailBuf[i - 1] & 0xC0) == 0x80) i--;    // хвостовые байты-продолжения
-	if(i > 0 && (mailBuf[i - 1] & 0x80)) {                  // перед ними ведущий байт последовательности
-		i--;                                                // длина: 2 при 110xxxxx, 3 при 1110xxxx, иначе 4
-		if(n - i < ((mailBuf[i] & 0xE0) == 0xC0 ? 2 : (mailBuf[i] & 0xF0) == 0xE0 ? 3 : 4)) {
-			n = i; mailBuf[n] = '\0';                       // последовательность не поместилась целиком
-		}
-	}
-	nonAscii = false;                       // заголовки по RFC 5322 семибитные, кириллицу надо кодировать
-	for(i = 0; mailBuf[i]; i++) if(mailBuf[i] & 0x80) { nonAscii = true; break; }
-	if(nonAscii) {                          // RFC 2047: =?UTF-8?B?<base64>?=
-		strcpy(tempBuf, "Subject: =?UTF-8?B?");
-		base64_encode(tempBuf + strlen(tempBuf), mailBuf, n);
-		strcat(tempBuf, "?=");
-	} else m_snprintf(tempBuf, LEN_TEMPBUF, "Subject: %s", mailBuf);
-	smtpWriteBody(tempBuf);
-	smtpWriteBody("MIME-Version: 1.0");
-	smtpWriteBody("Content-Type: text/plain; charset=utf-8");
-	smtpWriteBody("Content-Transfer-Encoding: 8bit");   // тело содержит кириллицу в utf-8, а не us-ascii
+	if(!smtpWriteHeaders()) goto smtp_error;
 
 	// 7. ПУСТАЯ СТРОКА - обязательный разделитель заголовков и тела (RFC 5322 2.1).
 	//    Без нее тело приклеивается к последнему заголовку и получатель видит пустое письмо.
@@ -916,6 +725,118 @@ smtp_error:
 		SemaphoreGive (xWebThreadSemaphore);
 	} else journal.jprintf("Send mail aborted: network mutex lost\n");
 	return false;
+}
+
+// Выполняет AUTH с механизмом из ответа EHLO и настройками SMTP.
+// Аргументов нет, возвращает true после успешного обмена с сервером.
+boolean Message::smtpAuthenticate()
+{
+	if(GETBIT(smtpCaps, fSMTP_AUTH_PLAIN)) {
+		// AUTH PLAIN: <NUL>логин<NUL>пароль в base64, RFC 4616. Собираем вручную - в строке есть нули
+		int n = 0;
+		mailBuf[n++] = '\0';
+		uint16_t i = strlen(messageSetting.smtp_login);  memcpy(mailBuf + n, messageSetting.smtp_login, i);    n += i;
+		mailBuf[n++] = '\0';
+		i = strlen(messageSetting.smtp_password); memcpy(mailBuf + n, messageSetting.smtp_password, i); n += i;
+		strcpy(tempBuf, "AUTH PLAIN ");
+		base64_encode(tempBuf + strlen(tempBuf), mailBuf, n);
+		memset(mailBuf, 0, n);        // не оставлять пароль открытым текстом в общем буфере веб-сервера
+		JOURNAL("> AUTH PLAIN <hidden>\n");
+		if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) return false;
+	} else if(GETBIT(smtpCaps, fSMTP_AUTH_LOGIN)) {
+		if(!smtpCmd("AUTH LOGIN", SMTP_TO_COMMAND)) return false;
+		base64_encode(tempBuf, messageSetting.smtp_login, strlen(messageSetting.smtp_login));         // Послать логин
+		JOURNAL("> <login hidden>\n");
+		if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) return false;
+		base64_encode(tempBuf, messageSetting.smtp_password, strlen(messageSetting.smtp_password));   // Послать пароль
+		JOURNAL("> <password hidden>\n");
+		if(!smtpCmdSecret(tempBuf, SMTP_TO_COMMAND)) return false;
+	} else {
+		// Обычно так отвечает сервер, требующий STARTTLS до авторизации, а TLS контроллер не умеет
+		setRetMail("Server offers no AUTH PLAIN/LOGIN");
+		smtpCode = 500;                        // постоянная ошибка: повторять бессмысленно, нужна правка настроек
+		return false;
+	}
+	return true;
+}
+
+// Передаёт заголовки DATA для текущего уведомления, используя буферы SMTP.
+// Аргументов нет, возвращает false для неизвестного типа уведомления.
+boolean Message::smtpWriteHeaders()
+{
+	static const char dowNames[] = "SunMonTueWedThuFriSat"; // Сокращения дней недели в Date.
+	static const char monNames[] = "JanFebMarAprMayJunJulAugSepOctNovDec"; // Сокращения месяцев в Date.
+	static uint16_t msgIdCnt = 0; // Номер письма для уникальности Message-ID.
+	const char *type;
+	const char *dom;
+	boolean nonAscii;
+	uint16_t i;
+	int n;
+	uint32_t ut;
+	char dowName[4], monName[4];
+
+	// 6. Заголовки письма. С этого места и до завершающей точки вывод идет ТОЛЬКО через
+	//    smtpWriteBody(): он гарантирует CRLF, экранирование ведущей точки и предел длины строки.
+	// Date - свой, чтобы почтовые клиенты показывали время события, а не время получения (RFC 5322 3.3)
+	ut = rtcSAM3X8.unixtime();
+	memcpy(dowName, dowNames + (uint8_t)(((ut / 86400UL) + 4) % 7) * 3, 3); dowName[3] = '\0'; // 01.01.1970 - четверг
+	i = rtcSAM3X8.get_months(); if(i < 1 || i > 12) i = 1;
+	memcpy(monName, monNames + (i - 1) * 3, 3); monName[3] = '\0';
+	m_snprintf(tempBuf, LEN_TEMPBUF, "Date: %s, %d %s %d %02d:%02d:%02d %c%02d00",
+	           dowName, rtcSAM3X8.get_days(), monName, rtcSAM3X8.get_years(),
+	           rtcSAM3X8.get_hours(), rtcSAM3X8.get_minutes(), rtcSAM3X8.get_seconds(),
+	           TIME_ZONE < 0 ? '-' : '+', TIME_ZONE < 0 ? -(TIME_ZONE) : TIME_ZONE);
+	smtpWriteBody(tempBuf);
+	// Message-ID - без него почтовые клиенты не связывают ответы в цепочку (RFC 5322 3.6.4)
+	dom = strchr(messageSetting.smtp_MailTo, '@');
+	m_snprintf(tempBuf, LEN_TEMPBUF, "Message-ID: <%u.%u@%s>", (unsigned int)(ut), ++msgIdCnt, dom ? dom + 1 : "heatpump.local");
+	smtpWriteBody(tempBuf);
+	m_snprintf(tempBuf, LEN_TEMPBUF, "From: <%s>", messageSetting.smtp_MailTo);
+	smtpWriteBody(tempBuf);
+	m_snprintf(tempBuf, LEN_TEMPBUF, "To: <%s>", messageSetting.smtp_RCPTTo);
+	smtpWriteBody(tempBuf);
+	// Тема письма
+	switch((int) cur().ms)   // Заголовок уведомления - добавляем тип уведомления
+	{
+	case pMESSAGE_NONE:		type = "";			break;                     // Нет уведомлений
+	case pMESSAGE_TESTMAIL:	type = "TESTMAIL";	break;                     // Тестовое почта
+	case pMESSAGE_TESTSMS:	type = "TESTSMS";	break;                     // Тестовое смс
+	case pMESSAGE_RESET:	type = "RESET";		break;                     // Уведомление Сброс
+	case pMESSAGE_ERROR:	type = "ERROR";		break;                     // Уведомление Ошибка
+	case pMESSAGE_LIFE:		type = "LIFE";		break;                     // Уведомление Сигнал жизни
+	case pMESSAGE_TEMP:		type = "TEMP";		break;                     // Уведомление Достижение граничной температуры
+	case pMESSAGE_SD:		type = "ERROR SD";	break;                     // Уведомление "Проблемы с sd картой"
+	case pMESSAGE_WARNING:	type = "WARNING";	break;                     // Уведомление "Прочие уведомления"
+	default:
+		setRetMail("Unknown message type");
+		smtpCode = 500;                    // постоянная ошибка: повторять бессмысленно
+		return false;
+	}
+	// Тема ограничена 150 байтами: после base64 она вырастет на треть и должна уместиться в tempBuf
+	if(*type) n = m_snprintf(mailBuf, 151, "Controller %s - %s", nameHeatPump, type);
+	else      n = m_snprintf(mailBuf, 151, "Controller %s", nameHeatPump);   // без висящего дефиса
+	// Если обрезка попала внутрь многобайтного символа utf-8 - отбросить незаконченную последовательность
+	i = n;
+	while(i > 0 && (mailBuf[i - 1] & 0xC0) == 0x80) i--;    // хвостовые байты-продолжения
+	if(i > 0 && (mailBuf[i - 1] & 0x80)) {                  // перед ними ведущий байт последовательности
+		i--;                                                // длина: 2 при 110xxxxx, 3 при 1110xxxx, иначе 4
+		if(n - i < ((mailBuf[i] & 0xE0) == 0xC0 ? 2 : (mailBuf[i] & 0xF0) == 0xE0 ? 3 : 4)) {
+			n = i; mailBuf[n] = '\0';                       // последовательность не поместилась целиком
+		}
+	}
+	nonAscii = false;                       // заголовки по RFC 5322 семибитные, кириллицу надо кодировать
+	for(i = 0; mailBuf[i]; i++) if(mailBuf[i] & 0x80) { nonAscii = true; break; }
+	if(nonAscii) {                          // RFC 2047: =?UTF-8?B?<base64>?=
+		strcpy(tempBuf, "Subject: =?UTF-8?B?");
+		base64_encode(tempBuf + strlen(tempBuf), mailBuf, n);
+		strcat(tempBuf, "?=");
+	} else m_snprintf(tempBuf, LEN_TEMPBUF, "Subject: %s", mailBuf);
+	smtpWriteBody(tempBuf);
+	smtpWriteBody("MIME-Version: 1.0");
+	smtpWriteBody("Content-Type: text/plain; charset=utf-8");
+	smtpWriteBody("Content-Transfer-Encoding: 8bit");   // тело содержит кириллицу в utf-8, а не us-ascii
+
+	return true;
 }
 
 // ---- SMS: общая часть трёх сервисов ----
@@ -1080,149 +1001,30 @@ NOTIFY_TRY Message::sendSMSCLUB()
 
 
 
-// Тело письма о состоянии ТН: формируется и пишется через smtpWriteBody из этого файла.
-
-// Получить состояние теплового насоса для отсылки по почте
-// Строки формируются в buf и выводятся через HP.message.smtpWriteBody(): он ставит CRLF,
-// экранирует ведущую точку и режет слишком длинные строки, как того требует RFC 5321.
-// Вызывается ТОЛЬКО из Message::sendMail(), между DATA и завершающей точкой.
-// buf_size должен быть не меньше LEN_MAILBUF: get_Counts() формирует около 1.3 кБ текста.
-void get_mailState(char *buf, uint16_t buf_size)
+// Записывает название и описание устройства в буфер строки письма.
+// Принимает имя и описание, возвращаемого значения нет.
+static void mailDeviceLabel(char *buf, const char *name, const char *note)
 {
 #ifdef MAIL_STATE_WIDE_FORMAT
-	uint8_t j;
-	int16_t x;
-#endif
-	uint8_t i;
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody(" -----  С О С Т О Я Н И Е  -----");
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  1. Тепловой насос");
-
-	strcpy(buf,"Состояние: "); strcat(buf,HP.StateToStr());
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Статус: "); HP.get_StateModworkStr(buf);
-	HP.message.smtpWriteBody(buf);
-
-	{
-		ErrorEvent event;
-		HP.get_errorEvent(event);
-		if(event.code) m_snprintf(buf, buf_size, "Последняя ошибка: %d %s", event.code, event.text);
-		else m_snprintf(buf, buf_size, "Последняя ошибка: -");
-	}
-	HP.message.smtpWriteBody(buf);
-	{
-		char warningText[160];
-		const WarningRecord warning = HP.get_lastWarning(warningText, sizeof(warningText));
-		if(warning.code) m_snprintf(buf, buf_size, "Последнее предупреждение: %d %s", warning.code, warningText);
-		else m_snprintf(buf, buf_size, "Последнее предупреждение: -");
-	}
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Режим работы: ");strcat(buf,HP.TestToStr());
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Последняя перезагрузка: "); DecodeTimeDate(HP.get_startDT(),buf);
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Время с последней перезагрузки: "); TimeIntervalToStr(HP.get_uptime(),buf);
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Причина последней перезагрузки: "); strcat(buf,ResetCause());
-	HP.message.smtpWriteBody(buf);
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  2. Датчики температуры");
-	for(i = 0; i < TNUMBER; i++)   // Информация по  датчикам температуры
-	{
-		if(HP.sTemp[i].get_present())  // только присутсвующие датчики
-		{
-#ifdef MAIL_STATE_WIDE_FORMAT
-			strcpy(buf, HP.sTemp[i].get_name());
-			if((x=8-strlen(HP.sTemp[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(buf," "); }
-			strcat(buf,"["); strcat(buf,addressToHex(HP.sTemp[i].get_address())); strcat(buf,"] ");
-			strcat(buf, HP.sTemp[i].get_note());
-			strcat(buf, ": ");
+	strcpy(buf, name);
+	for(int16_t spaces = 8 - strlen(name); spaces > 0; --spaces) strcat(buf, " ");
+	strcat(buf, note);
+	strcat(buf, ": ");
 #else
-			strcpy(buf, HP.sTemp[i].get_note());
-			strcat(buf, " (");
-			strcat(buf, HP.sTemp[i].get_name());
-			strcat(buf, "): ");
+	strcpy(buf, note);
+	strcat(buf, " (");
+	strcat(buf, name);
+	strcat(buf, "): ");
 #endif
-			_dtoa(buf, HP.sTemp[i].get_Temp(), 2);
-			if(HP.sTemp[i].get_lastErr() != OK) {
-				strcat(buf, " error:");
-				_itoa(HP.sTemp[i].get_lastErr(), buf);
-			}
-			HP.message.smtpWriteBody(buf);
-		}  //   if (HP.sTemp[i].get_present())
-	}
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  3. Аналоговые датчики");
-	for(i=0;i<ANUMBER;i++)   // Информация по  аналоговым датчикам
-	{
-		if (HP.sADC[i].get_present()) // только присутсвующие датчики
-		{
-#ifdef MAIL_STATE_WIDE_FORMAT
-			strcpy(buf,HP.sADC[i].get_name());
-			if((x=8-strlen(HP.sADC[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(buf," "); }
-			strcat(buf,HP.sADC[i].get_note());  strcat(buf,": ");
-#else
-			strcpy(buf, HP.sADC[i].get_note());
-			strcat(buf, " (");
-			strcat(buf, HP.sADC[i].get_name());
-			strcat(buf, "): ");
-#endif
-			_dtoa(buf, HP.sADC[i].get_Value(), 2);
-			if (HP.sADC[i].get_lastErr()!=OK ) { strcat(buf," error:"); _itoa(HP.sADC[i].get_lastErr(),buf); }
-			HP.message.smtpWriteBody(buf);
-		}
-	}
+}
 
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  4. Датчики 'сухой контакт'");
-	for(i=0;i<INUMBER;i++)
-	{
-		if (HP.sInput[i].get_present()) // только присутсвующие датчики
-		{
-#ifdef MAIL_STATE_WIDE_FORMAT
-			strcpy(buf,HP.sInput[i].get_name()); if((x=8-strlen(HP.sInput[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(buf," "); }
-			strcat(buf,HP.sInput[i].get_note());  strcat(buf,": ");
-#else
-			strcpy(buf, HP.sInput[i].get_note());
-			strcat(buf, " (");
-			strcat(buf, HP.sInput[i].get_name());
-			strcat(buf, "): ");
+// Выводит в текущем SMTP-сеансе разделы ЭРВ, инвертора и электросчётчика.
+// buf и buf_size задают общий буфер строки, возвращаемого значения нет.
+static void writeMailEquipmentState(char *buf, uint16_t buf_size)
+{
+#ifndef USE_ELECTROMETER_SDM
+	(void)buf_size;
 #endif
-			_itoa(HP.sInput[i].get_Input(),buf);
-			strcat(buf," alarm:"); _itoa(HP.sInput[i].get_alarmInput(),buf);
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  5. Реле");
-	for(i=0;i<RNUMBER;i++)
-	{
-		if (HP.dRelay[i].get_present()) // только присутсвующие датчики
-		{
-#ifdef MAIL_STATE_WIDE_FORMAT
-			strcpy(buf,HP.dRelay[i].get_name()); if((x=8-strlen(HP.dRelay[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(buf," "); }
-			strcat(buf,HP.dRelay[i].get_note());  strcat(buf,": ");
-#else
-			strcpy(buf, HP.dRelay[i].get_note());
-			strcat(buf, " (");
-			strcat(buf, HP.dRelay[i].get_name());
-			strcat(buf, "): ");
-#endif
-			_itoa(HP.dRelay[i].get_Relay(),buf);
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-
 	HP.message.smtpWriteBody("");
 #ifdef EEV_DEF
 	strcpy(buf,"  6. ЭРВ - ");  strcat(buf,HP.dEEV.get_note());
@@ -1282,6 +1084,106 @@ void get_mailState(char *buf, uint16_t buf_size)
 #else
 	HP.message.smtpWriteBody("SDM absent");
 #endif
+}
+
+// Формирует состояние ТН в буфере buf размером buf_size и пишет между DATA и точкой SMTP.
+// smtpWriteBody добавляет CRLF, экранирует точку и режет длинные строки. Значения не возвращает.
+// Для вывода счётчиков нужен буфер не меньше LEN_MAILBUF.
+void get_mailState(char *buf, uint16_t buf_size)
+{
+	uint8_t i;
+
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody(" -----  С О С Т О Я Н И Е  -----");
+
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody("  1. Тепловой насос");
+
+	strcpy(buf,"Состояние: "); strcat(buf,HP.StateToStr());
+	HP.message.smtpWriteBody(buf);
+
+	strcpy(buf,"Статус: "); HP.get_StateModworkStr(buf);
+	HP.message.smtpWriteBody(buf);
+
+	{
+		ErrorEvent event;
+		HP.get_errorEvent(event);
+		if(event.code) m_snprintf(buf, buf_size, "Последняя ошибка: %d %s", event.code, event.text);
+		else m_snprintf(buf, buf_size, "Последняя ошибка: -");
+	}
+	HP.message.smtpWriteBody(buf);
+	{
+		char warningText[160];
+		const WarningRecord warning = HP.get_lastWarning(warningText, sizeof(warningText));
+		if(warning.code) m_snprintf(buf, buf_size, "Последнее предупреждение: %d %s", warning.code, warningText);
+		else m_snprintf(buf, buf_size, "Последнее предупреждение: -");
+	}
+	HP.message.smtpWriteBody(buf);
+
+	strcpy(buf,"Режим работы: ");strcat(buf,HP.TestToStr());
+	HP.message.smtpWriteBody(buf);
+
+	strcpy(buf,"Последняя перезагрузка: "); DecodeTimeDate(HP.get_startDT(),buf);
+	HP.message.smtpWriteBody(buf);
+
+	strcpy(buf,"Время с последней перезагрузки: "); TimeIntervalToStr(HP.get_uptime(),buf);
+	HP.message.smtpWriteBody(buf);
+
+	strcpy(buf,"Причина последней перезагрузки: "); strcat(buf,ResetCause());
+	HP.message.smtpWriteBody(buf);
+
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody("  2. Датчики температуры");
+#ifdef MAIL_STATE_WIDE_FORMAT
+	constexpr bool wideTemperatures = true;
+#else
+	constexpr bool wideTemperatures = false;
+#endif
+	for(i = 0; i < TNUMBER; ++i) {
+		if(!HP.sTemp[i].get_present()) continue;
+		buf[0] = '\0';
+		appendReportTemperature(buf, HP.sTemp[i], wideTemperatures, false);
+		HP.message.smtpWriteBody(buf);
+	}
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody("  3. Аналоговые датчики");
+	for(i=0;i<ANUMBER;i++)   // Информация по  аналоговым датчикам
+	{
+		if (HP.sADC[i].get_present()) // только присутсвующие датчики
+		{
+			mailDeviceLabel(buf, HP.sADC[i].get_name(), HP.sADC[i].get_note());
+			_dtoa(buf, HP.sADC[i].get_Value(), 2);
+			if (HP.sADC[i].get_lastErr()!=OK ) { strcat(buf," error:"); _itoa(HP.sADC[i].get_lastErr(),buf); }
+			HP.message.smtpWriteBody(buf);
+		}
+	}
+
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody("  4. Датчики 'сухой контакт'");
+	for(i=0;i<INUMBER;i++)
+	{
+		if (HP.sInput[i].get_present()) // только присутсвующие датчики
+		{
+			mailDeviceLabel(buf, HP.sInput[i].get_name(), HP.sInput[i].get_note());
+			_itoa(HP.sInput[i].get_Input(),buf);
+			strcat(buf," alarm:"); _itoa(HP.sInput[i].get_alarmInput(),buf);
+			HP.message.smtpWriteBody(buf);
+		}
+	}
+
+	HP.message.smtpWriteBody("");
+	HP.message.smtpWriteBody("  5. Реле");
+	for(i=0;i<RNUMBER;i++)
+	{
+		if (HP.dRelay[i].get_present()) // только присутсвующие датчики
+		{
+			mailDeviceLabel(buf, HP.dRelay[i].get_name(), HP.dRelay[i].get_note());
+			_itoa(HP.dRelay[i].get_Relay(),buf);
+			HP.message.smtpWriteBody(buf);
+		}
+	}
+
+	writeMailEquipmentState(buf, buf_size);
 
 	HP.message.smtpWriteBody("");
 	HP.message.smtpWriteBody("  9. Частотные датчики потока");
@@ -1289,15 +1191,7 @@ void get_mailState(char *buf, uint16_t buf_size)
 	{
 		if (HP.sFrequency[i].get_present())
 		{
-#ifdef MAIL_STATE_WIDE_FORMAT
-			strcpy(buf,HP.sFrequency[i].get_name()); if((x=8-strlen(HP.sFrequency[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(buf," "); }
-			strcat(buf,HP.sFrequency[i].get_note());  strcat(buf,": ");
-#else
-			strcpy(buf, HP.sFrequency[i].get_note());
-			strcat(buf, " (");
-			strcat(buf, HP.sFrequency[i].get_name());
-			strcat(buf, "): ");
-#endif
+			mailDeviceLabel(buf, HP.sFrequency[i].get_name(), HP.sFrequency[i].get_note());
 			_dtoa(buf, HP.sFrequency[i].get_Value(), 3);
 			HP.message.smtpWriteBody(buf);
 		}

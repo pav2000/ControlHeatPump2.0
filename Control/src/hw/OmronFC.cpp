@@ -29,14 +29,35 @@
 #include "OmronFC.h"
 #include "../core/HeatPump.h"     // HP и публикация аварий инвертора
 #include "Hardware.h"     // Modbus: чтение и запись регистров
+#include <stddef.h> // offsetof
+#include "FcSettings.h" // шкала аналоговой уставки
 #include "../log/Journal.h"      // journal
 #include "../core/Rtos.h"         // _delay, замки шин
 #include "../util/Util.h"         // _itoa, _dtoa, _ftoa
 #include "../util/DateTime.h"     // unixtime
 #ifndef FC_VACON
+
+// По running, шагу останова stage и времени since_ms возвращает состояние останова. wait_ms и fallback_ms задают пределы ожидания до и после резервной команды.
+STOP_CHECK Error_StopCheck(bool running, uint8_t stage, uint32_t since_ms,
+                           uint32_t wait_ms, uint32_t fallback_ms)
+{
+	if(!running) return STOPCHK_DONE;
+	if(stage <= 1) return since_ms > wait_ms ? STOPCHK_FALLBACK : STOPCHK_WAIT;
+	return since_ms > fallback_ms ? STOPCHK_FAIL : STOPCHK_WAIT;
+}
+
+// По признакам stopped и lost, времени elapsed_ms и пределу limit_ms возвращает исход проверки останова при инициализации.
+INIT_STOP Error_InitStopWait(bool stopped, bool lost, uint32_t elapsed_ms, uint32_t limit_ms)
+{
+	if(stopped) return INITSTOP_DONE;
+	if(lost || elapsed_ms > limit_ms) return INITSTOP_FAIL;
+	return INITSTOP_WAIT;
+}
+
 // ---------------------------------------------------------------------------
 // ---- ЧАСТОТНЫЙ ПРЕОБРАЗОВАТЕЛЬ ТОЛЬКО ОДНА ШТУКА ВСЕГДА (не массив) ----
-// Инициализация класса                                                   
+// Задаёт исходные параметры Omron и подготавливает выбранный способ управления.
+// Возвращает код результата, при DEMO инициализирует эмуляцию.
 int8_t devOmronMX2::initFC()
 { 
 
@@ -76,9 +97,10 @@ int8_t devOmronMX2::initFC()
   _data.dtTemp=DEF_FC_DT_TEMP;                     // Привышение температуры от уставок (подача) при которой срабатыват защита (уменьшается частота) в сотых градуса
   _data.dtTempBoiler=DEF_FC_DT_TEMP_BOILER;        // Привышение температуры от уставок (подача) при которой срабатыват защита ГВС в сотых градуса
  #ifdef FC_ANALOG_CONTROL
+  pin = PIN_DEVICE_FC;
   _data.level0=0;                                  // Отсчеты ЦАП соответсвующие 0   мощности
   _data.level100=4096;                             // Отсчеты ЦАП соответсвующие 100 мощности
-  _data.levelOff=10;                               // Минимальная мощность при котором инвертор отключается (ограничение минимальной мощности)
+  _data.levelOff=10;                               // Исторический LOFF, на выход ЦАП не влияет.
   #endif
   flags=0x00;                               		 // флаги  0 - наличие FC
   _data.setup_flags=0x00;                                // флаги
@@ -91,24 +113,21 @@ int8_t devOmronMX2::initFC()
   }
   return err;
 #endif
-  if(!Modbus.get_present())                        // modbus отсутствует
-      {
-       SETBIT0(flags,fFC);          // Инвертор не работает
-       journal.jprintf("%s, modbus not found, block.\n",name); 
-       err=ErrorNumber(ErrorCatalog::Code::kMODBUS_UNAVAILABLE);
 #ifndef FC_ANALOG_CONTROL
-       if(DEVICEFC) HP.raise_Error(ErrorCatalog::Code::kMODBUS_UNAVAILABLE, "OMRON");
+  if(!Modbus.get_present()) {
+      journal.jprintf("%s, modbus not found, block.\n", name);
+      err = ErrorNumber(ErrorCatalog::Code::kMODBUS_UNAVAILABLE);
+      if(DEVICEFC) HP.raise_Error(ErrorCatalog::Code::kMODBUS_UNAVAILABLE, "OMRON");
+      return err;
+  }
 #endif
-       return err; 
-      }
-  else if (DEVICEFC==true) SETBIT1(flags,fFC); // наличие инвертора в текушей конфигурации
-               
+  if(DEVICEFC) SETBIT1(flags, fFC);
+
   if(get_present())  journal.jprintf("Invertor %s: present config\r\n",name); 
   else {journal.jprintf("Invertor %s: none config\r\n",name);return err;  }  // выходим если нет инвертора
 
   note=(char*)noteFC_OK;             // Описание инвертора есть
   #ifdef FC_ANALOG_CONTROL                      // Аналоговое управление графики не нужны
-  	  pin = PIN_DEVICE_FC;                // Ножка куда прицеплено FC
   	  analogWriteResolution(12);        // разрешение ЦАП 12 бит;
   	  analogWrite(pin,dac);
   #else									// НЕ Аналоговое управление
@@ -237,14 +256,21 @@ int8_t devOmronMX2::progFC()
 	return err;
  }
 
-// Установить целевую частоту
-// параметр показывать сообщение сообщение или нет, два оставшихся параметра границы
+// Принимает уставку x и границы режима, show включает вывод в журнал.
+// Возвращает код результата. В аналоговом режиме физический выход активен при пуске.
 int8_t  devOmronMX2::set_target(int16_t x,boolean show, int16_t _min, int16_t _max)
 { 
   err=OK;
   #ifdef DEMO
     if ((x>=_min)&&(x<=_max))                     // Проверка диапазона разрешенных частот
-    {FC=x; if(show) journal.jprintf(" Set %s: %.2f [Hz]\r\n",name,FC/100.0);   return err;} // установка частоты OK  - вывод сообщения если надо
+    {
+        FC = x;
+#ifdef FC_ANALOG_CONTROL
+        dac = fcDacCode(GETBIT(flags, fOnOff) ? FC : 0, FC_BASE_FREQ, _data.level0, _data.level100);
+#endif
+        if(show) journal.jprintf(" Set %s: %.2f [Hz]\r\n", name, FC / 100.0);
+        return err;
+    } // установка частоты OK  - вывод сообщения если надо
      else { journal.jprintf("%s: Wrong frequency %.2f\n",name,x/100.0); return WARNING_VALUE; } 
   #else   // Боевой вариант
   if ((!get_present())||(GETBIT(flags,fErrFC))) return err;    // выходим если нет инвертора или он заблокирован по ошибке
@@ -285,42 +311,16 @@ int8_t  devOmronMX2::set_target(int16_t x,boolean show, int16_t _min, int16_t _m
               }
           }
           FC = x;
-          if(show) journal.jprintf(" Set %s: %.2f [Hz]\r\n", name, FC/100.0);
    #else  // Аналоговое управление
          FC=x;
-         dac=((level100-level0)*FC-0*level100)/(100-0);
-         switch (testMode)  // РЕАЛЬНЫЕ Действия в зависимости от режима
-             {
-              case NORMAL:     analogWrite(pin,dac);  break; //  Режим работа не тест, все включаем
-              case SAFE_TEST:                         break; //  Ничего не включаем
-              case TEST:                              break; //  Включаем все кроме компрессора
-              case HARD_TEST:  analogWrite(pin,dac);  break; //  Все включаем и компрессор тоже
-             }
-          if(show) journal.jprintf(" Set %s: %.2f [Hz]\r\n",name,FC/100.0); // установка частоты OK  - вывод сообщения если надо
+         dac = fcDacCode(GETBIT(flags, fOnOff) ? FC : 0, FC_BASE_FREQ, _data.level0, _data.level100);
+         if(testMode == NORMAL || testMode == HARD_TEST) analogWrite(pin, dac);
    #endif 
+    if(show) journal.jprintf(" Set %s: %.2f [Hz]\r\n", name, FC/100.0);
     return err;
    }  // if ((x>=_min)&&(x<=_max)) 
    else { journal.jprintf("%s: Wrong frequency %.2f\n",name,x/100.0); return WARNING_VALUE; }  
   #endif  // DEMO
-}
-
-// Установить Отсчеты ЦАП соответсвующие 0   мощности
-int8_t devOmronMX2::set_level0(int16_t x)
-{
-   if ((x>=0)&&(x<=4096)) { level0=x; return OK;} // Только правильные значения
-   return WARNING_VALUE;
-}
-// Установить Отсчеты ЦАП соответсвующие 100 мощности
-int8_t devOmronMX2::set_level100(int16_t x)
-{
-  if ((x>=0)&&(x<=4096)) { level100=x; return OK;} // Только правильные значения
-  return WARNING_VALUE;
-}
-// Установить Минимальная мощность при котором инвертор отключается (ограничение минимальной мощности)
-int8_t devOmronMX2::set_levelOff(int16_t x)
-{
-  if ((x>=0)&&(x<=100))  { levelOff=x;  return OK;} // Только правильные значения
-  return WARNING_VALUE;
 }
 
 // Установить запрет на использование инвертора если лимит ошибок исчерпан
@@ -506,8 +506,8 @@ int8_t devOmronMX2::emergency_stop()
 }
 #endif
 
-// Команда ход на инвертор (целевая частота НЕ ВЫСТАВЛЯЕТСЯ)
-// Может быть подана команда через реле и через Modbus в зависимости от ключей компиляции
+// Пускает Omron с текущей уставкой, возвращает код результата.
+// В аналоговом профиле выставляет код ЦАП перед включением RCOMP.
 int8_t devOmronMX2::start_FC()
 {
 if (((testMode==NORMAL)||(testMode==HARD_TEST))&&(((FC<_data.minFreq)||(FC>_data.maxFreq)))) {journal.jprintf(" %s: Wrong frequency, ignore start\n",name);  return err;} // проверка частоты не в режиме теста
@@ -547,6 +547,7 @@ err=OK;
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
                  HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
             #endif // FC_USE_RCOMP   
+            dac = fcDacCode(FC, FC_BASE_FREQ, _data.level0, _data.level100);
             SETBIT1(flags,fOnOff);startCompressor=Uptime_s(); journal.jprintf(" %s ON\n",name);
         #else // DEMO
              // Боевая часть
@@ -555,6 +556,8 @@ err=OK;
             if ((testMode==NORMAL)||(testMode==HARD_TEST))  //   Режим работа и хард тест, все включаем,
             {  
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
+                dac = fcDacCode(FC, FC_BASE_FREQ, _data.level0, _data.level100);
+                analogWrite(pin, dac);
                 HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
             #else               
                 state=ERR_LINK_FC; err=ErrorNumber(ErrorCatalog::Code::kFC_CONFIG); SETBIT1(flags,fErrFC); HP.raise_Error(ErrorCatalog::Code::kFC_CONFIG, "OMRON");
@@ -566,7 +569,8 @@ err=OK;
 return err;
 }
 
-// Команда стоп на инвертор Обратно код ошибки
+// Останавливает Omron и возвращает код результата.
+// В аналоговом профиле сбрасывает код ЦАП, сохраняя уставку для пуска.
 int8_t devOmronMX2::stop_FC()
 {
 err=OK;     
@@ -596,14 +600,15 @@ err=OK;
           if (err==OK) {SETBIT0(flags,fOnOff);startCompressor=0; journal.jprintf(" %s OFF\n",name);}
           else {state=ERR_LINK_FC; SETBIT1(flags,fErrFC); HP.raise_ModbusError(exchange, "OMRON");}                          // генерация ошибки
       #endif
- #else  // FC_ANALOG_CONTROL 
+ #else  // FC_ANALOG_CONTROL
+    dac = 0;
       #ifdef DEMO
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
                HP.dRelay[RCOMP].set_OFF();                // ПЛОХО через глобальную переменную
             #endif // FC_USE_RCOMP   
             SETBIT0(flags,fOnOff);startCompressor=0; journal.jprintf(" %s OFF\n",name);
       #else // не DEMO
-          if  (((testMode==NORMAL)||(testMode==HARD_TEST))&&(((!get_present())||(GETBIT(flags,fErrFC))))) return err;    // выходим если нет инвертора или он заблокирован по ошибке
+          if(get_present()) analogWrite(pin, 0);
           if ((testMode==NORMAL)||(testMode==HARD_TEST))      // Режим работа и хард тест, все включаем,
           {  
           #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
@@ -618,9 +623,87 @@ err=OK;
 return err;
 }
 
-// Получить параметр инвертора в виде строки, результат ДОБАВЛЯЕТСЯ в ret
+// Ищет ключ var в таблице числовых настроек Omron. При ret дописывает значение,
+// иначе проверяет и сохраняет x. Возвращает −1 для неизвестного ключа, 0 при отказе и 1 при успехе.
+int8_t devOmronMX2::settingFC(const char *var, char *ret, float x)
+{
+	// Маска формата и границ записи числового параметра.
+	enum Format {
+		SignedInt = 0,    // Целое со знаком.
+		Int = 1,          // Беззнаковое целое.
+		Float = 2,        // Знаковые сотые, вывод через _ftoa.
+		UnsignedFloat = 3,// Беззнаковые сотые, вывод через _ftoa.
+		Decimal = 4,      // Знаковые сотые, вывод через _dtoa.
+		LowOpen = 8,      // Нижняя граница исключена.
+		HighOpen = 16,    // Верхняя граница исключена.
+	};
+	// Строка описывает одно поле существующей структуры EEPROM.
+	struct Setting {
+		const char *key;   // Ключ API.
+		uint8_t offset;   // Смещение 16-битного поля.
+		int16_t minimum;  // Нижняя граница в единицах format.
+		int16_t maximum;  // Верхняя граница в единицах format.
+		uint8_t format;   // Формат ввода и вывода и, у Omron, признаки открытых границ.
+	};
+#define FC_SETTING(key, field, lo, hi, format) {fc_##key, offsetof(decltype(_data), field), lo, hi, format}
+	// Масштаб, диапазон и формат вывода принадлежат конкретной модели.
+	static const Setting settings[] = {
+		FC_SETTING(UPTIME             , Uptime               ,      3,   600, Int | HighOpen),
+		FC_SETTING(PID_STOP           , PidStop              ,     50,   100, Int),
+		FC_SETTING(DT_COMP_TEMP       , dtCompTemp           ,    100,  2500, UnsignedFloat),
+		FC_SETTING(PID_FREQ_STEP      , PidFreqStep          ,      0,   500, UnsignedFloat | LowOpen),
+		FC_SETTING(START_FREQ         , startFreq            ,   2000, 12000, Float),
+		FC_SETTING(START_FREQ_BOILER  , startFreqBoiler      ,   2000, 15000, Float),
+		FC_SETTING(MIN_FREQ           , minFreq              ,   2000,  8000, Float),
+		FC_SETTING(MIN_FREQ_COOL      , minFreqCool          ,   2000,  8000, Float),
+		FC_SETTING(MIN_FREQ_BOILER    , minFreqBoiler        ,   2000,  8000, Float),
+		FC_SETTING(MIN_FREQ_USER      , minFreqUser          ,   2000,  8000, Float),
+		FC_SETTING(MAX_FREQ           , maxFreq              ,   4000, 24000, Float),
+		FC_SETTING(MAX_FREQ_COOL      , maxFreqCool          ,   4000, 24000, Float),
+		FC_SETTING(MAX_FREQ_BOILER    , maxFreqBoiler        ,   4000, 24000, Float),
+		FC_SETTING(MAX_FREQ_USER      , maxFreqUser          ,   4000, 24000, Float),
+		FC_SETTING(MAX_FREQ_GEN       , maxFreqGen           ,   4000, 24000, Decimal),
+		FC_SETTING(STEP_FREQ          , stepFreq             ,     20,  1000, Float),
+		FC_SETTING(STEP_FREQ_BOILER   , stepFreqBoiler       ,     20,  1000, Float),
+		FC_SETTING(DT_TEMP            , dtTemp               ,      0,  1000, UnsignedFloat | LowOpen | HighOpen),
+		FC_SETTING(DT_TEMP_BOILER     , dtTempBoiler         ,      0,  1000, UnsignedFloat | LowOpen | HighOpen),
+#ifdef FC_ANALOG_CONTROL
+		FC_SETTING(LEVEL0, level0, 0, 4096, SignedInt),
+		FC_SETTING(LEVEL100, level100, 0, 4096, SignedInt),
+		FC_SETTING(LEVELOFF, levelOff, 0, 4096, SignedInt),
+#endif
+	};
+#undef FC_SETTING
+	for(const auto &item : settings) {
+		if(strcmp(var, item.key) != 0) continue;
+		uint8_t *address = (uint8_t *)&_data + item.offset;
+		const uint8_t format = item.format & 7;
+		if(ret) {
+			uint16_t raw;
+			memcpy(&raw, address, sizeof(raw));
+			const int value = format == Int || format == UnsignedFloat ? (int)raw : (int)(int16_t)raw;
+			if(format == Float || format == UnsignedFloat) _ftoa(ret, (float)value / 100.0, 2);
+			else if(format == Decimal) _dtoa(ret, value, 2);
+			else _itoa(value, ret);
+		} else {
+			const bool scaled = format == Float || format == UnsignedFloat || format == Decimal;
+			const double input = scaled ? (double)x * 100.0 : x;
+			const bool low = item.format & LowOpen ? input > item.minimum : input >= item.minimum;
+			const bool high = item.format & HighOpen ? input < item.maximum : input <= item.maximum;
+			if(!low || !high) return 0;
+			const int16_t value = scaled ? rd(x, 100) : (int16_t)x;
+			memcpy(address, &value, sizeof(value));
+		}
+		return 1;
+	}
+	return -1;
+}
+
+// Принимает ключ var, дописывает его значение в ret.
+// Неизвестный ключ дописывает маркер неверного параметра.
 void devOmronMX2::get_paramFC(char *var,char *ret)
 {
+	if(settingFC(var, ret, 0) >= 0) return;
     if(strcmp(var,fc_ON_OFF)==0)                { if (GETBIT(flags,fOnOff))  strcat(ret,(char*)cOne);else  strcat(ret,(char*)cZero); } else
     if(strcmp(var,fc_INFO)==0)                  {
     	                                        #ifndef FC_ANALOG_CONTROL  
@@ -648,32 +731,9 @@ void devOmronMX2::get_paramFC(char *var,char *ret)
 		                                        #endif
                                                 } else
     if(strcmp(var,fc_DAC)==0)                   {  _itoa(dac,ret);          } else
-    #ifdef FC_ANALOG_CONTROL
-    if(strcmp(var,fc_LEVEL0)==0)                {  _itoa(level0,ret);       } else
-    if(strcmp(var,fc_LEVEL100)==0)              {  _itoa(level100,ret);     } else
-    if(strcmp(var,fc_LEVELOFF)==0)              {  _itoa(levelOff,ret);     } else
-    #endif
+
     if(strcmp(var,fc_BLOCK)==0)                 { if (GETBIT(flags,fErrFC))  strcat(ret,(char*)cOne);else  strcat(ret,(char*)cZero); } else
     if(strcmp(var,fc_ERROR)==0)                 {  _itoa(err,ret);          } else
-    if(strcmp(var,fc_UPTIME)==0)                {  _itoa(_data.Uptime,ret); } else   // вывод в секундах
-    if(strcmp(var,fc_PID_STOP)==0)              {  _itoa(_data.PidStop,ret);          } else
-    if(strcmp(var,fc_DT_COMP_TEMP)==0)          {  _ftoa(ret,(float)_data.dtCompTemp/100.0,2); } else // градусы
-	if(strcmp(var,fc_PID_FREQ_STEP)==0)         {  _ftoa(ret,(float)_data.PidFreqStep/100.0,2); } else // Гц
-	if(strcmp(var,fc_START_FREQ)==0)            {  _ftoa(ret,(float)_data.startFreq/100.0,2); } else // Гц
-	if(strcmp(var,fc_START_FREQ_BOILER)==0)     {  _ftoa(ret,(float)_data.startFreqBoiler/100.0,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ)==0)              {  _ftoa(ret,(float)_data.minFreq/100.0,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_COOL)==0)         {  _ftoa(ret,(float)_data.minFreqCool/100.0,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_BOILER)==0)       {  _ftoa(ret,(float)_data.minFreqBoiler/100.0,2); } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_USER)==0)         {  _ftoa(ret,(float)_data.minFreqUser/100.0,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ)==0)              {  _ftoa(ret,(float)_data.maxFreq/100.0,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_COOL)==0)         {  _ftoa(ret,(float)_data.maxFreqCool/100.0,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_BOILER)==0)       {  _ftoa(ret,(float)_data.maxFreqBoiler/100.0,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_USER)==0)         {  _ftoa(ret,(float)_data.maxFreqUser/100.0,2); } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_GEN)==0)          {  _dtoa(ret, _data.maxFreqGen, 2); } else
-	if(strcmp(var,fc_STEP_FREQ)==0)             {  _ftoa(ret,(float)_data.stepFreq/100.0,2); } else // Гц
-	if(strcmp(var,fc_STEP_FREQ_BOILER)==0)      {  _ftoa(ret,(float)_data.stepFreqBoiler/100.0,2); } else // Гц
-    if(strcmp(var,fc_DT_TEMP)==0)               {  _ftoa(ret,(float)_data.dtTemp/100.0,2); } else // градусы
-    if(strcmp(var,fc_DT_TEMP_BOILER)==0)        {  _ftoa(ret,(float)_data.dtTempBoiler/100.0,2); } else // градусы
     if(strcmp(var,fc_MB_ERR)==0)        		{  _itoa(numErr, ret); } else
     if(strcmp(var,fc_FC_RETOIL_FREQ)==0)   		{ 	strcat(ret, "-"); } else
   	if(strcmp(var,fc_FC_TIME_READ)==0)   		{  _itoa(FC_TIME_READ, ret); } else
@@ -682,20 +742,16 @@ void devOmronMX2::get_paramFC(char *var,char *ret)
    
 
 
-// Установить параметр инвертора из строки
-// Числа сотых (Гц, градусы) переводятся ОКРУГЛЕНИЕМ rd(x, 100), а не усечением x*100: my_atof копит дробь делением на 10 на каждую цифру, поэтому
-// «2.10» приходит как 2.0999999, и усечение давало 2.09 (так же «0.30» -> 0.29, «2.40» -> 2.39); «2.1» при этом разбирается верно.
+// Записывает параметр var или выполняет команду с аргументом x.
+// Возвращает true при принятом значении; сотые преобразует округлением.
 boolean devOmronMX2::set_paramFC(char *var, float x)
 {
+	const int8_t stored = settingFC(var, nullptr, x);
+	if(stored >= 0) return stored != 0;
     if(strcmp(var,fc_ON_OFF)==0)                { if (x==0) stop_FC();else start_FC();return true;  } else 
     if(strcmp(var,fc_FC)==0)                    { int16_t t = rd(x, 100); if((t>=_data.minFreqUser)&&(t<=_data.maxFreqUser)){set_target(t,true, _data.minFreqUser, _data.maxFreqUser); return true; }else return false; } else
     if(strcmp(var,fc_AUTO_RESET_FAULT)==0)      { if (x==0) SETBIT0(_data.setup_flags,fAutoResetFault);else SETBIT1(_data.setup_flags,fAutoResetFault);return true;  } else // для Омрона код не написан
 
-    #ifdef FC_ANALOG_CONTROL
-    if(strcmp(var,fc_LEVEL0)==0)                { if ((x>=0)&&(x<=4096)) { level0=x; return true;} else return false;      } else 
-    if(strcmp(var,fc_LEVEL100)==0)              { if ((x>=0)&&(x<=4096)) { level100=x; return true;} else return false;    } else 
-    if(strcmp(var,fc_LEVELOFF)==0)              { if ((x>=0)&&(x<=4096)) { levelOff=x; return true;} else return false;    } else 
-    #endif
     // Замок Modbus здесь не отдаётся: его никто не брал. Прежний веб брал его перед set_paramFC, нынешний
     // (WebApiGet.cpp, apiFcSet) - нет, и отдача чужого мьютекса из веб-задачи при транзакции ReadSensor
     // (приоритет 4) вызывает assert ядра и остановку контроллера.
@@ -704,27 +760,8 @@ boolean devOmronMX2::set_paramFC(char *var, float x)
                                                 else      { SETBIT1(flags,fErrFC); note=(char*)noteFC_NO; }
                                                 return true;            
                                                 } else  
-    if(strcmp(var,fc_UPTIME)==0)                { if((x>=3)&&(x<600)){_data.Uptime=x;return true; } else return false; } else   // хранение в сек
-    if(strcmp(var,fc_PID_STOP)==0)              { if((x>=50)&&(x<=100)){_data.PidStop=x;return true; } else return false;  } else // % от цели
-    if(strcmp(var,fc_DT_COMP_TEMP)==0)          { if((x>=1)&&(x<=25)){_data.dtCompTemp=rd(x, 100);return true; } else return false; } else // градусы
 
-	if(strcmp(var,fc_PID_FREQ_STEP)==0)         { if((x>0)&&(x<=5)){_data.PidFreqStep=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_START_FREQ)==0)            { if((x>=20)&&(x<=120)){_data.startFreq=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_START_FREQ_BOILER)==0)     { if((x>=20)&&(x<=150)){_data.startFreqBoiler=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MIN_FREQ)==0)              { if((x>=20)&&(x<=80)){_data.minFreq=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_COOL)==0)         { if((x>=20)&&(x<=80)){_data.minFreqCool=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_BOILER)==0)       { if((x>=20)&&(x<=80)){_data.minFreqBoiler=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MIN_FREQ_USER)==0)         { if((x>=20)&&(x<=80)){_data.minFreqUser=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MAX_FREQ)==0)              { if((x>=40)&&(x<=240)){_data.maxFreq=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_COOL)==0)         { if((x>=40)&&(x<=240)){_data.maxFreqCool=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_BOILER)==0)       { if((x>=40)&&(x<=240)){_data.maxFreqBoiler=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_USER)==0)         { if((x>=40)&&(x<=240)){_data.maxFreqUser=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_MAX_FREQ_GEN)==0)          { if((x>=40)&&(x<=240)){_data.maxFreqGen=rd(x, 100);return true; } else return false; } else
-	if(strcmp(var,fc_STEP_FREQ)==0)             { if((x>=0.2)&&(x<=10)){_data.stepFreq=rd(x, 100);return true; } else return false; } else // Гц
-	if(strcmp(var,fc_STEP_FREQ_BOILER)==0)      { if((x>=0.2)&&(x<=10)){_data.stepFreqBoiler=rd(x, 100);return true; } else return false; } // Гц
 
-	if(strcmp(var,fc_DT_TEMP)==0)               { if((x>0)&&(x<10)){_data.dtTemp=rd(x, 100);return true; } else return false; } else // градусы
-    if(strcmp(var,fc_DT_TEMP_BOILER)==0)        { if((x>0)&&(x<10)){_data.dtTempBoiler=rd(x, 100);return true; } else return false; } else // градусы
     return false;
 }
 

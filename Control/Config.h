@@ -18,7 +18,7 @@
 
 #ifndef Config_h
 #define Config_h
-#include "src/log/RingChart.h"
+#include "src/log/Charts.h"
 #include <Ethernet.h>              // Нужна для определения SPI_RATE в w5100.h
 
 // ---------------------------------------------------------------------------
@@ -123,9 +123,6 @@ static_assert(HEAP_LOW_BYTES < HEAP_RECOVER_BYTES, "Invalid free memory threshol
 // ---- Резервное питание и генератор ----
 // Поддержка работы от генератора активна всегда и настраивается из web-морды
 // (флаг fBackupPower). Опции ниже добавляют автоматику.
-//#define USE_UPS                   // ИБП на контроллер, определение пропажи 220В
-                                    // (требует дискретного входа SPOWER)
-//#define SPOWER            0       // Номер входа "наличие питания 220/380В"
 //#define SGENERATOR        2       // Номер входа "работа от генератора",
                                     // включает автоопределение вместо ручного флага
 //#define ADD_FC_POWER_WHEN_GENERATOR  // Прибавлять расчётную мощность инвертора
@@ -317,7 +314,7 @@ uint8_t SPI_RATE 	 = 2;	                                              // дел�
 
  // ---- СЕТЕВЫЕ НАСТРОЙКИ ----
  #define W5200_THREAD         4              // Число потоков для сетевого чипа w5200 допустимо 1-4 потока, на 4 скорее всего не хватить места в оперативке
- #define MQTT                                  // признак использования MQTT при неиспользовании необходимо закоментировать
+
  // Хранятся байтами, а НЕ объектами IPAddress. IPAddress наследует Printable
  // с виртуальной функцией, поэтому объект несёт указатель на таблицу методов
  // и не может быть создан на этапе компиляции: каждая единица трансляции
@@ -772,7 +769,7 @@ const Analog_setup AnalogSetup[ANUMBER] = {
   extern const History_setup HistorySetup[HISTORY_SETUP_COUNT];
 #ifdef CONFIG_DEFINE_OBJECTS
   extern const History_setup HistorySetup[HISTORY_SETUP_COUNT];
-  // Четвёртое поле строки - точность: 2 - сотые доли, нет - десятые (см. History_setup в RingChart.h).
+  // Четвёртое поле строки - точность: 2 - сотые доли, нет - десятые (см. History_setup в Charts.h).
   const History_setup HistorySetup[HISTORY_SETUP_COUNT] = {
   	{ STATS_OBJ_Temp, TOUT, NULL },     /* TOUT */
   	{ STATS_OBJ_Temp, TIN, NULL },     /* TIN */
@@ -815,7 +812,6 @@ const Analog_setup AnalogSetup[ANUMBER] = {
    #ifdef EEV_DEF                                 // ЭРВ настройки
     //  Константы (из программы не меняются)
 	#define EEV_STEPS              490            // Число шагов ЭРВ 480
-	#define EEV_QUEUE              0              // Устаревший параметр диагностики API: очередь позиций заменена одной целью
     #define EEV_CLOSE_STEP         2              // Позиция ЭРВ - Закрыто
 	#define EEV_PHASE              PHASE_8s       // ЗАДАННАЯ (можно менять) последовательность (шагов) при движении ЭРВ
   	    #define EEV_MIN_CONTROL                       // Контроль нижней границы ЭРВ - останов по ошибке.

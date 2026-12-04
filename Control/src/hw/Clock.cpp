@@ -27,7 +27,7 @@
 #include "Hardware.h"     // getTime_RtcI2C, rtcSAM3X8
 #include "../net/Network.h"      // check_address, Udp, сокет W5200_SOCK_SYS
 #include "../core/Rtos.h"         // семафор сети, Watchdog_AliveHere
-#include "../core/ServiceWarnings.h"
+#include "../core/Protections.h"
 
 static ServiceClockTrust clockTrust; // Подтверждение источника и контроль хода внутренних часов.
 

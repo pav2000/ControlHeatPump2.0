@@ -52,6 +52,9 @@ enum {
 	WDT_TASK_COUNT
 };
 
+// Отметить работу задачи по номеру её слота.
+void Watchdog_Beat(uint8_t id);
+
 struct WatchdogTask {
 	uint32_t beat;          // счётчик отметок, увеличивает сама задача
 	uint32_t last_beat;     // снимок, сделанный наблюдателем

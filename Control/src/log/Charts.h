@@ -1,6 +1,5 @@
 /*
  * Copyright (c) 2016-2026 by Pavel Panfilov <firstlast2007@gmail.com>  telegram @pav20000
- * &                       by Vadim Kulakov vad7@yahoo.com, vad711
  * "Народный контроллер 2.0" для тепловых насосов.
  * Данное программное обеспечение предназначено для управления
  * различными типами тепловых насосов для отопления и ГВС.
@@ -19,24 +18,22 @@
 /*
  * Кольцевой буфер графиков.
  *
- * Модуль: RingChart.cpp - отдельная единица трансляции, не знающая ни о
- * HeatPump, ни о конфигурации. Размер кольца задаётся параметром init(),
+ * Кольцевой буфер не зависит от HeatPump и конфигурации. Размер кольца задаётся параметром init(),
  * об ошибке выделения памяти сообщается возвратом, а не вызовом raise_Error, -
  * обработка ошибок не дело кольцевого буфера. Благодаря этому модуль
  * проверяется обычными тестами (tests/test_ringchart.cpp).
  *
  * Связка с состоянием ТН (Charts_get_param/Charts_set_param, они читают
- * HP.sTemp/sADC/sFrequency) живёт в HeatPumpCharts.cpp.
+ * HP.sTemp/sADC/sFrequency) живёт в Charts.cpp.
  *
  * Типы ниже нужны и Config.h, где описаны таблицы графиков, поэтому
  * заголовок включается из Constant.h и виден всему проекту. Определять
  * здесь объекты нельзя - только объявлять.
  */
-#ifndef RingChart_h
-#define RingChart_h
+#ifndef Control_Charts_h
+#define Control_Charts_h
 
-// Заголовок обязан быть самодостаточным: его включает и модуль RingChart.cpp,
-// где никакого Arduino.h нет.
+// Заголовок самодостаточен и используется хостовыми тестами.
 #include <stdint.h>
 
 // ---- Определения нужные в этом файле ----
@@ -73,7 +70,7 @@ enum {
 	STATS_OBJ_HPState		//= 20, состояние и режим ТН одним числом: состояние*100 + режим. Только история: в STATS_OBJ_names его нет, графиками он не выбирается
 };
 
-// Имена для веб-API и Nextion. Определены в RingChart.cpp: заголовок не
+// Имена для веб-API и Nextion. Определены в Charts.cpp: заголовок не
 // имеет права определять объекты, он включается двумя единицами трансляции.
 extern const char * const STATS_OBJ_names[];
 
@@ -173,7 +170,7 @@ private:
 	bool flagFULL;                                        // false в буфере менее size точек
 };
 
-// Реализованы в HeatPumpCharts.cpp, а не в модуле: читают HP.sTemp/sADC/sFrequency.
+// Читают HP.sTemp/sADC/sFrequency в секции графиков ТН.
 void Charts_get_param(uint8_t index, char param, char *ret);
 void Charts_set_param(uint8_t index, char param, char *value);
 
