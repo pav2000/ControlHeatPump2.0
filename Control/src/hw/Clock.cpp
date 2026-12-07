@@ -66,13 +66,19 @@ bool ClockTimeTrusted(uint32_t now)
 	return trusted;
 }
 
-// Установить внутренние часы. Интервалы защит и задержек считаются по времени работы (Uptime_s), от скачка часов
-// не зависят и сдвига не требуют (раздел 6.5) - поправка только пишется в журнал. При старте часы ещё не выставлены,
-// и поправка в десятки лет журналу не нужна.
+// Переводит полученную с сервера метку UTC в местную шкалу по настройке контроллера.
+// Возвращает местную метку в секундах. Сетевой ответ уже проверен по диапазону дат.
+static uint32_t networkTimeLocal(uint32_t utc)
+{
+	return static_cast<uint32_t>(static_cast<int64_t>(utc) + static_cast<int32_t>(HP.get_timeZone()) * 3600);
+}
+
+// Ставит внутренние часы по местной метке secs и журналирует поправку после старта.
+// Интервалы защит считают по Uptime_s, их поправка не затрагивает.
 static void setClockLogged(uint32_t secs)
 {
 	uint32_t oldTime = rtcSAM3X8.unixtime();
-	rtcSAM3X8.set_clock(secs, TIME_ZONE);
+	rtcSAM3X8.set_clock(secs);
 	if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
 		int32_t dTime = (int32_t)(rtcSAM3X8.unixtime() - oldTime);
 		if(dTime) journal.jprintf(" Clock corrected by %d s\n", (int) dTime);
@@ -219,14 +225,14 @@ boolean set_time_NTP(void)
 			if(flag > 0) break; else journal.jprintf(" Error %d\n", flag);
 		}
 	}
-	const uint32_t current = rtcSAM3X8.unixtime(), secsLocal = secs + TIME_ZONE * 3600UL;
+	const uint32_t current = rtcSAM3X8.unixtime(), secsLocal = flag > 0 ? networkTimeLocal(secs) : 0;
 	if(flag > 0 && !Ntp_JumpOk(current, secsLocal)) {   // Недопустимый скачок оставляет календарь без изменений.
 		logNtpJump(current, secsLocal);
 		flag = -8;
 	}
 	if(flag > 0) {  // Обновление времени если оно получено
 		unsigned long lt = rtcSAM3X8.unixtime();
-		setClockLogged(secs);
+		setClockLogged(secsLocal);
 		// обновились, можно и часы i2c обновить
 		ClockConfirmTime();
 		saveTime_RtcI2C();
@@ -327,15 +333,15 @@ boolean set_time_NTP(void)
 		if(flag) break;                                      // ответ получен выходим
 	} // for
 	Udp.stop();
-	// Внутренние часы хранят МЕСТНОЕ время (set_clock добавляет пояс), а secs - UTC: сравниваем в одной шкале.
-	const uint32_t current = rtcSAM3X8.unixtime(), secsLocal = secs + TIME_ZONE * 3600UL;
+	// Часы хранят местное время, поэтому для сравнения переводим secs из UTC.
+	const uint32_t current = rtcSAM3X8.unixtime(), secsLocal = flag > 0 ? networkTimeLocal(secs) : 0;
 	if(flag && !Ntp_JumpOk(current, secsLocal)) {   // Правдоподобный ответ с недопустимым скачком.
 		logNtpJump(current, secsLocal);
 		flag = false;
 		bad = NTP_PKT_RANGE;
 	}
 	if(flag) {  // Обновление времени если оно получено
-		setClockLogged(secs);                   // обновить внутренние часы
+		setClockLogged(secsLocal);                   // обновить внутренние часы
 		// обновились, можно и часы i2c обновить
 		ClockConfirmTime();
 		saveTime_RtcI2C();

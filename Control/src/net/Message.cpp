@@ -786,6 +786,7 @@ boolean Message::smtpWriteHeaders()
 	// 6. Заголовки письма. С этого места и до завершающей точки вывод идет ТОЛЬКО через
 	//    smtpWriteBody(): он гарантирует CRLF, экранирование ведущей точки и предел длины строки.
 	// Date - свой, чтобы почтовые клиенты показывали время события, а не время получения (RFC 5322 3.3)
+	const int zone = HP.get_timeZone();
 	ut = rtcSAM3X8.unixtime();
 	memcpy(dowName, dowNames + (uint8_t)(((ut / 86400UL) + 4) % 7) * 3, 3); dowName[3] = '\0'; // 01.01.1970 - четверг
 	i = rtcSAM3X8.get_months(); if(i < 1 || i > 12) i = 1;
@@ -793,7 +794,7 @@ boolean Message::smtpWriteHeaders()
 	m_snprintf(tempBuf, LEN_TEMPBUF, "Date: %s, %d %s %d %02d:%02d:%02d %c%02d00",
 	           dowName, rtcSAM3X8.get_days(), monName, rtcSAM3X8.get_years(),
 	           rtcSAM3X8.get_hours(), rtcSAM3X8.get_minutes(), rtcSAM3X8.get_seconds(),
-	           TIME_ZONE < 0 ? '-' : '+', TIME_ZONE < 0 ? -(TIME_ZONE) : TIME_ZONE);
+	           zone < 0 ? '-' : '+', zone < 0 ? -zone : zone);
 	smtpWriteBody(tempBuf);
 	// Message-ID - без него почтовые клиенты не связывают ответы в цепочку (RFC 5322 3.6.4)
 	dom = strchr(messageSetting.smtp_MailTo, '@');

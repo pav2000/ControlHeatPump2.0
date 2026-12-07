@@ -145,6 +145,7 @@ int32_t HeatPump::load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
         optionLength >= offsetof(type_optionHP, flags2) + sizeof(Option.flags2));
     if(trace) journal.jprintf("CFG RHEAT load ver=%u len=%u flags=%u flags2=%u\n", unsigned(Option.ver), unsigned(optionLength), unsigned(Option.flags), unsigned(Option.flags2));
 	load_struct(&DateTime, &p, buffer_max, sizeof(DateTime));
+	if(DateTime.timeZone < TIME_ZONE_MIN || DateTime.timeZone > TIME_ZONE_MAX) DateTime.timeZone = 0;
 	load_struct(&Network, &p, buffer_max, sizeof(Network));
 	load_struct(message.get_save_addr(), &p, buffer_max, message.get_save_size());
 	p = driveRecord;
@@ -483,7 +484,10 @@ int32_t HeatPump::load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM)
 		switch(tag) {
 		case NTAG_END:      p = p_max; break;
 		case NTAG_Option:   copy_min(&Option, data, len, sizeof(Option)); optionLength = len; break;
-		case NTAG_DateTime: copy_min(&DateTime, data, len, sizeof(DateTime)); break;
+		case NTAG_DateTime:
+			copy_min(&DateTime, data, len, sizeof(DateTime));
+			if(DateTime.timeZone < TIME_ZONE_MIN || DateTime.timeZone > TIME_ZONE_MAX) DateTime.timeZone = 0;
+			break;
 		case NTAG_Network:  copy_min(&Network,  data, len, sizeof(Network));  break;
 		case NTAG_Message:  copy_min(message.get_save_addr(), data, len, message.get_save_size()); break;
 		case NTAG_FC:
@@ -741,6 +745,7 @@ void HeatPump::resetSettingHP()
 	Network.rtr = RTR_DEF_MS;                      // !save! таймаут повтора пакета сетевого чипа, мс
 
 	// Время
+	DateTime.timeZone = 3;                          // Заводское смещение UTC+3.
 	SETBIT1(DateTime.flags, fUpdateNTP);           // Обновление часов по NTP
 	SETBIT1(DateTime.flags, fUpdateI2C);           // Обновление часов I2C
 
@@ -1050,6 +1055,7 @@ enum { TM_TIME = 1, TM_DATE, TM_NTPR, TM_NTPUPD, TM_I2CUPD };
 static const ApiParam apiTimeTab[] = {
 	{ time_DATE, 0, 0, 0, 0, 1, PT_CALL, 0, MK_STR, TM_DATE, 0 },        // дд.мм.гггг; запись корректирует часы и внешний RTC
 	{ time_TIME, 0, 0, 0, 0, 1, PT_CALL, 0, MK_STR, TM_TIME, 0 },        // чч:мм
+	PN_I8(time_TIME_ZONE, TIME_ZONE_MIN, TIME_ZONE_MAX, 1, DTO(timeZone), 0),
 	PN_STR(time_NTP, DTO(serverNTP), NTP_SERVER_LEN + 1, PF_NE, 0),
 	PN_BIT(time_UPDATE,     DTO(flags), fUpdateNTP, PT_B8, 0, TM_NTPUPD, 0, 0),
 	PN_BIT(time_UPDATE_I2C, DTO(flags), fUpdateI2C, PT_B8, 0, TM_I2CUPD, 0, 0),

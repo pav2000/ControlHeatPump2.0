@@ -145,7 +145,7 @@ struct type_optionHP
 struct type_DateTimeHP
 {
     uint8_t flags;                        //  Флаги опций до 8 флагов
-    int8_t timeZone;                      //  Часовой пояс (не используется)
+    int8_t timeZone;                      // Смещение местного времени от UTC в целых часах.
     char serverNTP[NTP_SERVER_LEN+1];     //  Адрес NTP сервера
     uint32_t saveTime;                    //  дата и время сохранения настроек в eeprom
 };
@@ -221,6 +221,7 @@ static_assert(offsetof(type_optionHP, dbg2) == 56, "сдвинулось пос�
 // ---- Часы и NTP ----
 static_assert(sizeof(type_DateTimeHP) == 68, "изменилась раскладка настроек времени");
 static_assert(offsetof(type_DateTimeHP, flags) == 0, "сдвинулись флаги времени");
+static_assert(offsetof(type_DateTimeHP, timeZone) == 1, "сдвинулся часовой пояс");
 static_assert(offsetof(type_DateTimeHP, serverNTP) == 2, "сдвинулся адрес NTP");
 static_assert(offsetof(type_DateTimeHP, saveTime) == 64, "сдвинулось время сохранения");
 
@@ -543,6 +544,9 @@ class HeatPump
    // Времена
    boolean get_updateNTP();                                // Получить флаг возможности синхронизации по NTP
    unsigned long get_saveTime(){return  DateTime.saveTime;}// Получить время сохранения текущих настроек
+   // Возвращает сохранённое смещение от UTC в часах.
+   // Аргументов нет, часы и настройки не изменяет.
+   int8_t get_timeZone() const { return DateTime.timeZone; }
    char* get_serverNTP() {return DateTime.serverNTP;}      // Получить адрес сервера
    boolean  get_updateI2C(){return GETBIT(DateTime.flags,fUpdateI2C);}// Получить необходимость обновления часов I2C
    unsigned long timeNTP;                                  // Время обновления по NTP в тиках (0-сразу обновляемся)

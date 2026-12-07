@@ -616,6 +616,7 @@ static const TxtKey txt_networkWatchdog[] = {
 };
 
 static const TxtKey txt_clock[] = {
+	{ "Часовой пояс UTC: ", time_TIME_ZONE },
 	{ "Адрес NTP сервера: ", time_NTP },
 	{ "Синхронизация времени по NTP раз в сутки: ", time_UPDATE },
 	{ "Синхронизация раз в час с I2C часами: ", time_UPDATE_I2C }

@@ -75,7 +75,8 @@
 #endif
 #define SerialDbg	Serial                      // Отладочный порт
 #define FAST_LIB                            // использование допиленной библиотеки Ethernet Обычно используется
-#define TIME_ZONE         3                 // поправка на часовой пояс по ДЕФОЛТУ
+constexpr int8_t TIME_ZONE_MIN = -12;       // Минимальное смещение местного времени от UTC, часы.
+constexpr int8_t TIME_ZONE_MAX = 14;        // Максимальное смещение местного времени от UTC, часы.
 #define NTP_SERVER        "time.nist.gov"   // NTP сервер для синхронизации времени по ДЕФОЛТУ (готовимся к отключению буржуинского инета - "ntp2.stratum2.ru")
 #define NTP_SERVER_LEN    60                // максимальная длиная адреса NTP сервера
 #define NTP_PORT	  123
@@ -751,6 +752,7 @@ STRCONST(boil_fHeaterOnly, "HONLY");          // флаг Бойлер грее�
 
 // Дата время
 STRCONST(time_TIME, "TIME");         // текущее время  12:45 без секунд
+STRCONST(time_TIME_ZONE, "TIME_ZONE"); // Смещение местного времени от UTC в целых часах.
 STRCONST(time_DATE, "DATE");         // текущая дата типа  12/04/2016
 STRCONST(time_NTP, "NTP");           // адрес NTP сервера строка до 60 символов.
 STRCONST(time_UPDATE, "UPDATE");     // Время синхронизации с NTP сервером.
