@@ -15,21 +15,34 @@
 .stepper{display:flex;align-items:center;gap:10px}
 .stepper b{font-size:22px;min-width:64px;text-align:center;font-variant-numeric:tabular-nums}
 .cap{color:var(--mute);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
-.gvs{display:grid;grid-template-columns:140px 1fr;gap:16px;align-items:center}
-.gvs > div:last-child{display:flex;flex-direction:column;align-items:center}
-.gvs .ringw{position:relative;width:140px;height:140px}
-.gvs .ringw .in{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
-.gvs .ringw b{font-size:26px;letter-spacing:-1px;line-height:1.1}
-.gvs .ringw span{color:var(--mute);font-size:11px}
-.gvs .stepper b{font-size:30px;min-width:76px}
-.gvs .btn{width:44px;height:44px;border-radius:14px}
-.heat{display:flex;gap:14px;margin-top:12px;justify-content:center}
+.boiler-card{display:flex;flex-direction:column;min-width:0}
+.boiler-card h3{margin-bottom:5px}
+.boiler-switches{display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:5px;margin-bottom:5px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600}
+.boiler-switches label{display:flex;align-items:center;gap:6px}
+.boiler-card .home-t{align-items:center;gap:4px}
+.boiler-card .big{font-size:clamp(32px,3.8vw,40px);white-space:nowrap}
+.boiler-card .cap{margin-bottom:3px}
+.boiler-target{text-align:center}
+.boiler-card .stepper{gap:4px}
+.boiler-card .stepper b{min-width:45px;font-size:20px;white-space:nowrap}
+.boiler-card .btn{width:32px;height:32px;padding:0}
+.heat{display:flex;gap:7px}
 .hi{display:flex;flex-direction:column;align-items:center;gap:3px}
-.hi .b{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--cell);color:#a6b0bc}
-.hi .b svg{width:22px;height:22px}
+.hi .b{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;background:var(--cell);color:#a6b0bc}
+.hi .b svg{width:18px;height:18px}
 .hi em{font-style:normal;font-size:11px;font-weight:800;color:#a6b0bc;letter-spacing:.3px}
 .hi.on .b{background:var(--tbad);color:var(--bad);box-shadow:0 0 0 1px #f3c4c4}.hi.on em{color:var(--bad)}
-.sw-row{display:flex;justify-content:space-between;align-items:center;color:var(--ink);font-weight:600;margin-top:6px;padding-top:8px;border-top:1px solid var(--line)}
+#boiler-spark{margin-top:auto;min-height:110px}
+@media(max-width:1100px){
+	.boiler-card h3{margin-bottom:2px}
+	.boiler-switches{padding-bottom:1px;margin-bottom:1px}
+	.boiler-card .cap{margin-bottom:1px}
+	.boiler-card .big{font-size:32px}
+}
+html.m .boiler-card .big{font-size:32px}
+html.m .boiler-card .big small{font-size:18px}
+html.m .boiler-card .stepper b{min-width:40px;font-size:18px}
+html.m .boiler-card .btn{width:28px;height:28px}
 .hp-card h3{flex-wrap:wrap}
 .hp-card h3 .hp-generator{display:flex;align-items:center;gap:6px;color:var(--mute);font-size:12px}
 .hp-mode{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;color:var(--mute);font-size:13px}
@@ -80,8 +93,11 @@ html.m .wxd{flex:none;width:64px}
 </style>
 <script>
 urlupdate = 4000;
-var CH_COLORS = {tout: '#2f7fd1', tevaing: '#72b4ee', tconoutg: '#f2762e', power: '#8a6fd1', cop: '#0f8b8d', tin: '#0f8b8d'};
+var CH_COLORS = {tout: '#2f7fd1', tevaing: '#72b4ee', tconoutg: '#f2762e', power: '#8a6fd1', cop: '#0f8b8d', tin: '#0f8b8d', tboiler: '#f2762e'}; // Цвета температур и остальных рядов главной страницы.
+// Графики главной страницы, их данные, диапазон и таймер обновления.
 var chart = null, spark = null, chData = {}, chRange = 0, homeTrg = NaN, chStep = 30, chTimer = null;
+// Мини-график бойлера создаётся при получении истории температур.
+var boilerSpark = null;
 var errorCode, errorText = '';
 var warningCode = 0, warningText = ''; // Раздельный снимок предупреждения для согласованного показа номера и текста.
 
@@ -135,14 +151,19 @@ function setKey(key, val, ok) {
 	});
 }
 // ---- значения, пришедшие от контроллера (вызывается из idxPoll) ----
-var ing = NaN, outg = NaN, coning = NaN, conoutg = NaN, boilerT = NaN, boilerTrg = NaN;
+// Последние температуры на входе и выходе обоих контуров для расчёта дельт.
+var ing = NaN, outg = NaN, coning = NaN, conoutg = NaN;
+// Текущая цель бойлера для кнопок и опорной линии мини-графика.
+var boilerTrg = NaN;
+// Принимает имя и значение параметра из опроса контроллера.
+// Обновляет соответствующий элемент плитки и связанные индикаторы.
 window.onPageValue = function(n, v) {
 	switch(n) {
 	case 'get_Temp(TIN)':   put('v-tin', num(v, 1)); break;
 	case 'get_Temp(TOUT)':  put('v-tout', num(v, 1)); break;
 	case 'get_TrgT(1)':     put('v-trg', num(v, 1)); var nt = parseFloat(v); if(nt !== homeTrg && chData.at) { homeTrg = nt; chartDraw(); } else homeTrg = nt; break;		// перерисовка только при смене цели: иначе график и его подсказка сбрасываются каждый опрос
-	case 'get_Temp(TBOILER)': boilerT = parseFloat(v); drawRing(); break;
-	case 'get_Boiler(TRG)': boilerTrg = parseFloat(v); put('v-btrg', btrgTxt(boilerTrg)); drawRing(); break;
+	case 'get_Temp(TBOILER)': put('v-bt', num(v, 1)); break;
+	case 'get_Boiler(TRG)': showBoilerTarget(parseFloat(v)); break;
 	case 'get_pFC(cFC)':    put('t-fc', num(v, 0)); break;
 	case 'get_OverHeat':    put('t-oh', num(v, 1)); break;
 	case 'get_pEEV(POSpp)': put('t-eev', parseInt(v) >= 0 ? parseInt(v) : '–'); break;
@@ -249,47 +270,74 @@ function trgStep(d) {
 // ---- цель ГВС: шаг 1°, скрытое поле get_boiler-trg, запись - ключ boiler.trg ----
 // Границы - из meta прошивки; дробная часть цели (45,5 на «ГВС») при шаге сохраняется
 function btrgTxt(v) { return isNaN(v) ? '–' : v % 1 ? num(v, 1) : String(v); }
+// Меняет цель бойлера на d градусов в допустимых границах.
+// Обновляет поле и график, отправляет новую цель контроллеру.
 function btrgStep(d) {
 	var e = $('get_boiler-trg'), m = stKMeta('boiler.trg'), v = Math.round((parseFloat(e.value) + d) * 10) / 10;
 	if(isNaN(v) || v < (m ? m.min : +e.min) || v > (m ? m.max : +e.max)) return;
 	e.value = v;
-	boilerTrg = v;
-	put('v-btrg', btrgTxt(v));
-	drawRing();
+	showBoilerTarget(v);
 	setKey('boiler.trg', v);
 }
 
-// ---- кольцо бойлера: доля = температура / цель ----
-function drawRing() {
-	var size = 140, st = 12, r = (size - st) / 2, c = 2 * Math.PI * r, m = size / 2;
-	var f = isNaN(boilerT) || !(boilerTrg > 0) ? 0 : Math.max(0, Math.min(1, boilerT / boilerTrg));
-	put('ring', '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '"><circle cx="' + m + '" cy="' + m + '" r="' + r + '" fill="none" style="stroke:var(--cell)" stroke-width="' + st +
-		'"/><circle cx="' + m + '" cy="' + m + '" r="' + r + '" fill="none" style="stroke:var(--cold)" stroke-width="' + st + '" stroke-linecap="round" stroke-dasharray="' + (c * f) + ' ' + c + '" transform="rotate(-90 ' + m + ' ' + m + ')"/></svg>');
-	put('v-bt', num(boilerT, 1) + '°');
+// Принимает текущую цель бойлера в градусах и обновляет её значение на плитке.
+// Перерисовывает график только при смене цели, чтобы не сбрасывать подсказку при опросе.
+function showBoilerTarget(v) {
+	if(v === boilerTrg || (isNaN(v) && isNaN(boilerTrg))) return;
+	boilerTrg = v;
+	put('v-btrg', btrgTxt(v));
+	drawBoilerSpark();
 }
 
-// ---- график: подача/обратка/геоконтур + частота, мини-график дома ----
+// Рисует историю из буфера температуры бойлера и пунктир текущей цели.
+// Берёт шаг, время последнего отсчёта и цель из состояния главной страницы.
+function drawBoilerSpark() {
+	var data = chData.tboiler;
+	if(!data || data.length < 2) {
+		put('boiler-spark', '<div class="cht-empty">Нет данных</div>');
+		put('boiler-spark-cap', '');
+		return;
+	}
+	if(!boilerSpark) boilerSpark = new SvgChart($('boiler-spark'), {});
+	var cold = getComputedStyle(document.documentElement).getPropertyValue('--cold').trim() || '#2f7fd1';
+	boilerSpark.o = {
+		lanes: [{h: 100, series: [{name: 'Бойлер ГВС', color: CH_COLORS.tboiler, data: data, area: true, w: 1.8}],
+			ref: isNaN(boilerTrg) ? null : {v: boilerTrg, color: cold, label: 'цель ' + btrgTxt(boilerTrg) + '°'}}],
+		step: chStep, end: chData.at, pad: {l: 34, r: 6, t: 6, b: 4}, noTime: true
+	};
+	boilerSpark.draw();
+	var sec = data.length * chStep;
+	put('boiler-spark-cap', 'последние ' + (sec >= 5400 ? Math.round(sec / 360) / 10 + ' ч' : Math.round(sec / 60) + ' мин'));
+}
+
+// Ряды графиков главной страницы: ключ, подпись, шаблон имени из chart.list.
+// Температуры дома и бойлера выводятся только в мини-графиках своих плиток.
 var SERIES = [
 	['tout', 'Улица', /улицы/],
 	['tevaing', 'Из геоконтура', /входе испарителя по гликолю/],
 	['tconoutg', 'Подача', /выходе конденсатора по гликолю/],
 	['power', 'Мощность', /Потребляемая мощность/],
 	['cop', 'COP', /Full COP/],
-	['tin', 'Дом', /в доме/]
+	['tin', 'Дом', /в доме/],
+	['tboiler', 'Бойлер ГВС', /в бойлере ГВС/i]
 ];
 var chOn = {tout: 1}, chIdx = {};
+// Читает список рядов и шаг буфера с контроллера, создаёт кнопки общего графика.
+// По завершении запускает первую загрузку данных для графиков.
 function chartInit() {
 	api.get({k: ['chart.list', 'ohp.time_chart']}, function(D) {
 		var names = chartNamesApi(D['chart.list']), chips = '';
 		SERIES.forEach(function(s) {
 			chIdx[s[0]] = chartFind(names, s[2]);
-			if(s[0] != 'tin' && chIdx[s[0]]) chips += '<span class="chip' + (chOn[s[0]] ? ' on' : '') + '" data-k="' + s[0] + '" style="--c:' + CH_COLORS[s[0]] + '" onclick="chToggle(this)"><i></i>' + s[1] + '</span>';
+			if(s[0] != 'tin' && s[0] != 'tboiler' && chIdx[s[0]]) chips += '<span class="chip' + (chOn[s[0]] ? ' on' : '') + '" data-k="' + s[0] + '" style="--c:' + CH_COLORS[s[0]] + '" onclick="chToggle(this)"><i></i>' + s[1] + '</span>';
 		});
 		put('ch-series', chips);
 		chStep = parseInt(D['ohp.time_chart']) || 30;
 		chartRefresh();
 	});
 }
+// Загружает найденные ряды для общего графика и мини-графиков плиток.
+// После получения данных обновляет графики и назначает следующий опрос.
 function chartRefresh() {
 	var pending = 0;
 	SERIES.forEach(function(s) {
@@ -297,7 +345,7 @@ function chartRefresh() {
 		pending++;
 		chartLoad(chIdx[s[0]], function(d) {
 			chData[s[0]] = d;
-			if(--pending == 0) { chData.at = Date.now(); chartDraw(); }
+			if(--pending == 0) { chData.at = Date.now(); chartDraw(); drawBoilerSpark(); }
 		});
 	});
 	clearTimeout(chTimer);
@@ -391,19 +439,26 @@ window.onload = function() {
 		<div id="spark"></div>
 	</section>
 
-	<section class="card c4" id="boiler-card">
-		<h3>Бойлер ГВС <span class="r">Нагрев</span><input type="checkbox" class="sw sm" id="get_boiler-on" onchange="setKey('boiler.on', this.checked ? 1 : 0)"></h3>
-		<div class="gvs"><div class="ringw"><div id="ring"></div><div class="in"><b id="v-bt">–</b><span>сейчас</span></div></div>
-			<div><div class="cap" style="margin-bottom:6px">Цель</div>
+	<section class="card c4 boiler-card" id="boiler-card">
+		<h3>Бойлер ГВС <span class="r" style="color:var(--mute)" id="boiler-spark-cap"></span></h3>
+		<div class="boiler-switches">
+			<label>Срочный нагрев <input type="checkbox" class="sw sm" id="get_boiler-urg" onchange="setKey('boiler.urg', this.checked ? 1 : 0)"></label>
+			<label>Нагрев <input type="checkbox" class="sw sm" id="get_boiler-on" onchange="setKey('boiler.on', this.checked ? 1 : 0)"></label>
+		</div>
+		<div class="home-t">
+			<div><div class="cap">Сейчас</div><div class="big"><span id="v-bt">–</span><small>°C</small></div></div>
+			<div class="heat"><div class="hi" id="hi-tn" title="Нагрев бойлера тепловым насосом"><span class="b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="12" cy="12" r="3.6"/><path d="M12 8.4v7.2M8.4 12h7.2"/></svg></span><em>ТН</em></div><div class="hi" id="hi-ten" style="display:none" title="Нагрев бойлера ТЭНом"><span class="b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-6 3 12 3-12 2 6h5"/></svg></span><em>ТЭН</em></div></div>
+			<div class="boiler-target">
+				<div class="cap">Цель</div>
 				<div class="stepper">
 					<button class="btn" onclick="btrgStep(-1)" title="Цель ниже на 1°"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg></button>
 					<b><span id="v-btrg">–</span>°</b>
 					<button class="btn p" onclick="btrgStep(1)" title="Цель выше на 1°"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
 				</div>
 				<input id="get_boiler-trg" type="number" min="5" max="95" step="0.1" hidden>
-				<div class="heat"><div class="hi" id="hi-tn" title="Нагрев бойлера тепловым насосом"><span class="b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="12" cy="12" r="3.6"/><path d="M12 8.4v7.2M8.4 12h7.2"/></svg></span><em>ТН</em></div><div class="hi" id="hi-ten" style="display:none" title="Нагрев бойлера ТЭНом"><span class="b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h3l2-6 3 12 3-12 2 6h5"/></svg></span><em>ТЭН</em></div></div>
-			</div></div>
-		<div class="sw-row"><span>Срочный нагрев</span><input type="checkbox" class="sw sm" id="get_boiler-urg" onchange="setKey('boiler.urg', this.checked ? 1 : 0)"></div>
+			</div>
+		</div>
+		<div id="boiler-spark"><div class="cht-empty">Нет данных</div></div>
 	</section>
 
 	<section class="card c4 hp-card">

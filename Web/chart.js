@@ -206,7 +206,7 @@ SvgChart.prototype.draw = function() {
 			if(!d) return;
 			if(s.type == 'bar') { h += '<g fill="' + s.color + '"' + CP + '>' + d + '</g>'; return; }
 			if(s.area) {
-				var id = 'cg' + li + '_' + si;
+				var id = self.cid + '_cg' + li + '_' + si; // У каждого графика свой градиент даже при одинаковых номерах рядов.
 				defs += '<linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + s.color + '" stop-opacity=".25"/><stop offset="1" stop-color="' + s.color + '" stop-opacity="0"/></linearGradient>';
 				h += '<path d="' + d.area + '" fill="url(#' + id + ')"' + CP + '/>';
 			}
