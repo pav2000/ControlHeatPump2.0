@@ -25,11 +25,9 @@
 #include "../core/Rtos.h"         // _delay, семафоры
 #include "../util/Util.h"         // _itoa/_ftoa, base64, calc_crc16
 #include "../util/DateTime.h"     // NowTimeToStr, TimeIntervalToStr
-#include "../log/Statistics.h"   // Stats для тела письма
 #include "WebShared.h"    // Socket[] — буферы письма живут в outBuf
 #include "ParamRegistry.h" // таблица параметров веб-API (внизу файла)
 #include <stddef.h>
-void get_mailState(char *buf, uint16_t buf_size);   // определена ниже в этом файле
 #define JOURNAL(...) if(DBG_ON(DBG_WFULL)) journal.jprintf(__VA_ARGS__)
 
 // Инициализация
@@ -252,7 +250,7 @@ void Message::smtpWriteBodyLen(const char *line, uint16_t len)
 }
 
 // Разобрать готовый многострочный блок (разделители "\n" или "\r\n") и вывести его построчно.
-// Нужен для вывода get_Counts(), который формирует весь текст сразу в буфере.
+// Используется для текста очередного уведомления.
 void Message::smtpWriteBlock(const char *block)
 {
 	const char *p = block, *e;
@@ -663,17 +661,27 @@ boolean Message::sendMail()
 	//    Без нее тело приклеивается к последнему заголовку и получатель видит пустое письмо.
 	smtpWriteBody("");
 
-	// 8. Текст сообщения
-	m_snprintf(tempBuf, LEN_TEMPBUF, "--- %s ver.%s ---", SendMessageTitle, VERSION);
-	smtpWriteBody(tempBuf);
-	m_snprintf(tempBuf, LEN_TEMPBUF, "Конфигурация: %s (%s)", CONFIG_NAME, CONFIG_NOTE);
-	smtpWriteBody(tempBuf);
-	{ char d_[NOW_DATE_LEN], t_[NOW_TIME_LEN]; m_snprintf(tempBuf, LEN_TEMPBUF, "Создание уведомления: %s %s", NowDateToStr(d_), NowTimeToStr(t_)); }
-	smtpWriteBody(tempBuf);
-	smtpWriteBlock(cur().data);        // само уведомление, буфер не изменяется (его ждет еще sendSMS)
-
-	// 9. Дополнительная информация если требуется добавляется в уведомление
-	if(GETBIT(messageSetting.flags, fMailInfo)) get_mailState(mailBuf, LEN_MAILBUF);
+	// 8. Текст уведомления, при необходимости после него идёт общий отчёт.
+	{
+		const bool withState = GETBIT(messageSetting.flags, fMailInfo);
+		if(!withState) {
+			m_snprintf(tempBuf, LEN_TEMPBUF, "--- %s ver.%s ---", SendMessageTitle, VERSION);
+			smtpWriteBody(tempBuf);
+			m_snprintf(tempBuf, LEN_TEMPBUF, "Конфигурация: %s (%s)", CONFIG_NAME, CONFIG_NOTE);
+			smtpWriteBody(tempBuf);
+			char date[NOW_DATE_LEN], time[NOW_TIME_LEN];
+			m_snprintf(tempBuf, LEN_TEMPBUF, "Создание уведомления: %s %s", NowDateToStr(date), NowTimeToStr(time));
+			smtpWriteBody(tempBuf);
+		}
+		smtpWriteBlock(cur().data);  // Буфер уведомления ещё потребуется для SMS.
+		if(withState) {
+			smtpWriteBody("");
+			writeStateReport(mailBuf, [](void *context, const char *line) -> bool {
+				static_cast<Message *>(context)->smtpWriteBody(line);
+				return true;
+			}, this);
+		}
+	}
 
 	// 10. Завершение письма. Тело гарантированно закончилось на CRLF, поэтому точка дает CRLF.CRLF
 	stage = "end of DATA";
@@ -997,214 +1005,6 @@ NOTIFY_TRY Message::sendSMSCLUB()
 }
 // ---------------------------------------------------------------------------
 
-
-
-
-
-// Записывает название и описание устройства в буфер строки письма.
-// Принимает имя и описание, возвращаемого значения нет.
-static void mailDeviceLabel(char *buf, const char *name, const char *note)
-{
-#ifdef MAIL_STATE_WIDE_FORMAT
-	strcpy(buf, name);
-	for(int16_t spaces = 8 - strlen(name); spaces > 0; --spaces) strcat(buf, " ");
-	strcat(buf, note);
-	strcat(buf, ": ");
-#else
-	strcpy(buf, note);
-	strcat(buf, " (");
-	strcat(buf, name);
-	strcat(buf, "): ");
-#endif
-}
-
-// Выводит в текущем SMTP-сеансе разделы ЭРВ, инвертора и электросчётчика.
-// buf и buf_size задают общий буфер строки, возвращаемого значения нет.
-static void writeMailEquipmentState(char *buf, uint16_t buf_size)
-{
-#ifndef USE_ELECTROMETER_SDM
-	(void)buf_size;
-#endif
-	HP.message.smtpWriteBody("");
-#ifdef EEV_DEF
-	strcpy(buf,"  6. ЭРВ - ");  strcat(buf,HP.dEEV.get_note());
-	HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Минимальное положение (шаги): ");  _itoa(HP.dEEV.get_minEEV(),buf);
-	HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Полное открыте (шаги):");  _itoa(HP.dEEV.get_maxEEV(),buf);
-	HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Правило управления ЭРВ: ");
-	HP.dEEV.get_ruleEEVtext(buf);
-	HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Текущее положение: ");
-#ifdef EEV_PREFER_PERCENT
-	_dtoa(buf, HP.dEEV.calc_percent(HP.dEEV.get_EEV()), 2);
-#else
-	_itoa(HP.dEEV.get_EEV(),buf);
-#endif
-	HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Текущий перегрев (градусы): ");  _dtoa(buf, HP.dEEV.get_Overheat(), 2);
-	HP.message.smtpWriteBody(buf);
-#else
-	HP.message.smtpWriteBody("  6. ЭРВ - EEV absent");
-#endif
-
-	HP.message.smtpWriteBody("");
-	strcpy(buf,"  7. Инвертор ");strcat(buf,HP.dFC.get_name());
-	HP.message.smtpWriteBody(buf);
-	if(HP.dFC.get_present()) {
-		strcpy(buf,"Текущее состояние инвертора: "); _itoa(HP.dFC.read_stateFC(),buf);
-		HP.message.smtpWriteBody(buf);
-		strcpy(buf,"Целевая частота [Гц]: ");    _ftoa(buf,(float)HP.dFC.get_target()/100.0,2);
-		HP.message.smtpWriteBody(buf);
-		strcpy(buf,"Текущая частота [Гц]: ");    _ftoa(buf,(float)HP.dFC.get_frequency()/100.0,2);
-		HP.message.smtpWriteBody(buf);
-		strcpy(buf,"Текущая мощность [кВт]: ");  _ftoa(buf,(float)HP.dFC.get_power()/1000.0,3);
-		HP.message.smtpWriteBody(buf);
-		strcpy(buf,"Tемпература радиатора [°С]: ");  _ftoa(buf,(float)HP.dFC.read_tempFC()/10.0,2);
-		HP.message.smtpWriteBody(buf);
-#ifdef FC_ANALOG_CONTROL // Аналоговое управление
-		strcpy(buf,"ЦАП дискреты: ");            _itoa(HP.dFC.get_DAC(),buf);
-		HP.message.smtpWriteBody(buf);
-#endif
-	} else {
-		HP.message.smtpWriteBody("FC absent");
-	}
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  8. Электросчетчик");
-#ifdef USE_ELECTROMETER_SDM
-	strcpy(buf,"Текущее входное напряжение [В]: ");                          api_text_cat(buf, buf_size, "sdm", sdm_VOLTAGE);    HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Текущий потребляемый ток ТН [А]: ");                         api_text_cat(buf, buf_size, "sdm", sdm_CURRENT);    HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Текущая потребляемая активная мощность ТН [Вт]: ");          api_text_cat(buf, buf_size, "sdm", sdm_ACPOWER);    HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Коэффициент мощности: ");                                    api_text_cat(buf, buf_size, "sdm", sdm_POW_FACTOR); HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Угол фазы (градусы): ");                                     api_text_cat(buf, buf_size, "sdm", sdm_PHASE);      HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Суммарная активная энергия [кВт*ч]: ");                      api_text_cat(buf, buf_size, "sdm", sdm_ACENERGY);   HP.message.smtpWriteBody(buf);
-	strcpy(buf,"Cостояние связи со счетчиком: ");                            api_text_cat(buf, buf_size, "sdm", sdm_LINK);       HP.message.smtpWriteBody(buf);
-#else
-	HP.message.smtpWriteBody("SDM absent");
-#endif
-}
-
-// Формирует состояние ТН в буфере buf размером buf_size и пишет между DATA и точкой SMTP.
-// smtpWriteBody добавляет CRLF, экранирует точку и режет длинные строки. Значения не возвращает.
-// Для вывода счётчиков нужен буфер не меньше LEN_MAILBUF.
-void get_mailState(char *buf, uint16_t buf_size)
-{
-	uint8_t i;
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody(" -----  С О С Т О Я Н И Е  -----");
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  1. Тепловой насос");
-
-	strcpy(buf,"Состояние: "); strcat(buf,HP.StateToStr());
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Статус: "); HP.get_StateModworkStr(buf);
-	HP.message.smtpWriteBody(buf);
-
-	{
-		ErrorEvent event;
-		HP.get_errorEvent(event);
-		if(event.code) m_snprintf(buf, buf_size, "Последняя ошибка: %d %s", event.code, event.text);
-		else m_snprintf(buf, buf_size, "Последняя ошибка: -");
-	}
-	HP.message.smtpWriteBody(buf);
-	{
-		char warningText[160];
-		const WarningRecord warning = HP.get_lastWarning(warningText, sizeof(warningText));
-		if(warning.code) m_snprintf(buf, buf_size, "Последнее предупреждение: %d %s", warning.code, warningText);
-		else m_snprintf(buf, buf_size, "Последнее предупреждение: -");
-	}
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Режим работы: ");strcat(buf,HP.TestToStr());
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Последняя перезагрузка: "); DecodeTimeDate(HP.get_startDT(),buf);
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Время с последней перезагрузки: "); TimeIntervalToStr(HP.get_uptime(),buf);
-	HP.message.smtpWriteBody(buf);
-
-	strcpy(buf,"Причина последней перезагрузки: "); strcat(buf,ResetCause());
-	HP.message.smtpWriteBody(buf);
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  2. Датчики температуры");
-#ifdef MAIL_STATE_WIDE_FORMAT
-	constexpr bool wideTemperatures = true;
-#else
-	constexpr bool wideTemperatures = false;
-#endif
-	for(i = 0; i < TNUMBER; ++i) {
-		if(!HP.sTemp[i].get_present()) continue;
-		buf[0] = '\0';
-		appendReportTemperature(buf, HP.sTemp[i], wideTemperatures, false);
-		HP.message.smtpWriteBody(buf);
-	}
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  3. Аналоговые датчики");
-	for(i=0;i<ANUMBER;i++)   // Информация по  аналоговым датчикам
-	{
-		if (HP.sADC[i].get_present()) // только присутсвующие датчики
-		{
-			mailDeviceLabel(buf, HP.sADC[i].get_name(), HP.sADC[i].get_note());
-			_dtoa(buf, HP.sADC[i].get_Value(), 2);
-			if (HP.sADC[i].get_lastErr()!=OK ) { strcat(buf," error:"); _itoa(HP.sADC[i].get_lastErr(),buf); }
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  4. Датчики 'сухой контакт'");
-	for(i=0;i<INUMBER;i++)
-	{
-		if (HP.sInput[i].get_present()) // только присутсвующие датчики
-		{
-			mailDeviceLabel(buf, HP.sInput[i].get_name(), HP.sInput[i].get_note());
-			_itoa(HP.sInput[i].get_Input(),buf);
-			strcat(buf," alarm:"); _itoa(HP.sInput[i].get_alarmInput(),buf);
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  5. Реле");
-	for(i=0;i<RNUMBER;i++)
-	{
-		if (HP.dRelay[i].get_present()) // только присутсвующие датчики
-		{
-			mailDeviceLabel(buf, HP.dRelay[i].get_name(), HP.dRelay[i].get_note());
-			_itoa(HP.dRelay[i].get_Relay(),buf);
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-
-	writeMailEquipmentState(buf, buf_size);
-
-	HP.message.smtpWriteBody("");
-	HP.message.smtpWriteBody("  9. Частотные датчики потока");
-	for(i=0;i<FNUMBER;i++)
-	{
-		if (HP.sFrequency[i].get_present())
-		{
-			mailDeviceLabel(buf, HP.sFrequency[i].get_name(), HP.sFrequency[i].get_note());
-			_dtoa(buf, HP.sFrequency[i].get_Value(), 3);
-			HP.message.smtpWriteBody(buf);
-		}
-	}
-	// счетчики. get_Counts() формирует около 1.3 кБ - именно поэтому сюда передается mailBuf,
-	// а не 256-байтный tempBuf (переполнение затирало бы retMail и retSMS)
-	if(buf_size >= LEN_MAILBUF) {
-		get_Counts(buf);
-		HP.message.smtpWriteBlock(buf);
-	}
-}
-
-// ---------------------------------------------------------------------------
 // Реестр параметров веб-API: уведомления (почта и SMS). Правила - как у oHP.
 // Во всех строках запрещены управляющие символы (PF_NC): они разорвали бы
 // команду SMTP или заголовки письма (см. mail_has_ctrl выше). Пароль SMTP читает

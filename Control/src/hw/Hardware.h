@@ -503,6 +503,9 @@ class devSDM
        int8_t initSDM();                               // Инициализация счетчика и проверка и если надо программирование
        inline boolean get_present(){return GETBIT(flags,fSDM);} // Наличие счетчика в текущей конфигурации
        inline boolean get_link(){return GETBIT(flags,fSDMLink);} // Наличие соединения (true - связь есть)
+       // Проверяет доступность счётчика по результату штатного опроса.
+       // Возвращает false и при разрешённых повторных опросах после потери связи.
+       bool hasReadingLink() const { return GETBIT(flags, fSDMLink) && !linkWarningActive; }
 
       int8_t  get_readState(uint8_t group);            // Прочитать инфо с счетчика
       int8_t  get_lastErr(){return err;}               // Получить последнюю ошибку счетчика

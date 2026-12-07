@@ -96,9 +96,14 @@ void          spiTestRun(SpiTest *t, uint8_t *buf, uint16_t chunk);
 // строчными (name - строка STRCONST, как в таблицах реестра). Права не проверяются. Определена в WebApiGet.cpp.
 void     api_text_cat(char *buf, uint16_t cap, const char *sect, const char *name);
 
+// Размер рабочего буфера одной строки отчёта, включая завершающий ноль.
+constexpr unsigned STATE_REPORT_LINE_SIZE = 256;
+
+// Формирует отчёт из текущих значений HP с помощью рабочего буфера STATE_REPORT_LINE_SIZE.
+// Передаёт строки без CRLF функции write с её контекстом, возвращает false при отказе приёмника.
+bool writeStateReport(char *buffer, bool (*write)(void *, const char *), void *context);
+
 // Генерируемые файлы и выгрузки. Определены в WebFiles.cpp.
-class sensorTemp;
-void     appendReportTemperature(char *buf, sensorTemp &sensor, bool wide, bool web);
 void     get_txtState(uint8_t thread);
 void     get_txtJournal(uint8_t thread);
 void     get_txtSettings(uint8_t thread);
@@ -112,9 +117,5 @@ bool     get_binEEPROM(uint8_t thread);
 // Watchdog_StatWeb размера буфера не спрашивает, см. комментарий в Constant.h.
 void        Watchdog_StatWeb(char *buf, uint8_t clear);
 const char *Watchdog_Worst(uint16_t *percent_out);
-
-// Сводка счётчиков и состояния. Определена в WebFiles.cpp.
-// Пишет ~1.3 кБ, буфер вызывающего обязан быть не меньше LEN_MAILBUF.
-void get_Counts(char *tempBuf);
 
 #endif

@@ -228,207 +228,250 @@ void get_Header(uint8_t thread, const char *name_file)
 	sendPrintfRTOS(thread, " ------ Народный контроллер теплового насоса ver. %s  сборка %s %s ------\r\nКонфигурация: %s: %s\r\nСоздание файла: %s %s \r\n\r\n", VERSION,__DATE__,__TIME__,CONFIG_NAME,CONFIG_NOTE,NowTimeToStr(tb_),NowDateToStr(db_));
 }
 
-// Сформировать значения счётчиков в текстовый буфере (отсылки нет),
-// используется для получения состояния ТН в виде txt и получения состояния при отсылке по почте
-void get_Counts(char *tempBuf)
+// Для settings.txt дописывает показание sensor с прежним округлением.
+// Буфер вызывающего должен вмещать число, значение не возвращается.
+static void appendSettingsTemperature(char *buf, sensorTemp &sensor)
 {
-
-       strcpy(tempBuf,"\n  Сохраненные в ЕЕПРОМ значения внутренних счетчиков\r\n");
-       strcat(tempBuf,"-- Глобальные счетчики (Всего за весь период) --\r\n");
-       strcat(tempBuf,"Дата сброса общих счетчиков: ");                                 DecodeTimeDate(HP.get_motoHour()->D1,tempBuf); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Моточасы ТН ВСЕГО [ч]: ");                                       _itoa(HP.get_motoHour()->H1/60,tempBuf);  strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Моточасы компрессора ВСЕГО [ч]: ");                              _itoa(HP.get_motoHour()->C1/60,tempBuf); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Потребленная энергия ВСЕГО [кВт*ч]: ");                          _dtoa(tempBuf, HP.get_motoHour()->E1 / 1000, 3); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Выработанная энергия ВСЕГО [кВт*ч]: ");                          _dtoa(tempBuf, HP.get_motoHour()->P1 / 1000, 3); strcat(tempBuf,"\r\n");
-
-       strcat(tempBuf,"-- Сезонные счетчики --\r\n");
-       strcat(tempBuf,"Дата сброса сезонных счетчиков: ");                              DecodeTimeDate(HP.get_motoHour()->D2,tempBuf); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Моточасы ТН сбрасываемый счетчик (сезон) [ч]: ");                _itoa(HP.get_motoHour()->H2/60,tempBuf);strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Моточасы компрессора сбрасываемый счетчик (сезон) [ч]: ");       _itoa(HP.get_motoHour()->C2/60,tempBuf); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Потребленная энергия сбрасываемый счетчик (сезон) [кВт*ч]: ");   _dtoa(tempBuf, HP.get_motoHour()->E2 / 1000, 3); strcat(tempBuf,"\r\n");
-       strcat(tempBuf,"Выработанная энергия сбрасываемый счетчик (сезон) [кВт*ч]: ");   _dtoa(tempBuf, HP.get_motoHour()->P2 / 1000, 3); strcat(tempBuf,"\r\n");
+	_ftoa(buf, (float)sensor.get_Temp() / 100.0, 2);
 }
 
-// Дописывает температуру датчика в buf с точностью текстового отчёта.
-// web выбирает формат state.txt/settings.txt; письмо использует целые сотые.
-static void appendReportTemperatureValue(char *buf, sensorTemp &sensor, bool web)
+// Форматирует строки отчёта и передаёт их приёмнику до первого отказа.
+struct StateReport {
+	char *buffer;                         // Рабочая строка, принадлежащая вызывающему.
+	bool (*write)(void *, const char *);  // Приёмник строки без перевода строки.
+	void *context;                        // Данные приёмника.
+	bool ok;                       // Приёмник продолжает принимать строки.
+	unsigned number;               // Номер последнего выведенного раздела.
+
+	// Форматирует строку из format и аргументов; результат отправки сохраняет в ok.
+	// После отказа приёмника форматирование и запись пропускаются.
+	void line(const char *format, ...) MINI_PRINTF_FMT(2, 3)
+	{
+		if(!ok) return;
+		va_list args;
+		va_start(args, format);
+		m_vsnprintf(buffer, STATE_REPORT_LINE_SIZE, format, args);
+		va_end(args);
+		ok = write(context, buffer);
+	}
+
+	// Открывает следующий раздел с подписью title и увеличивает общий номер.
+	// Возвращает false, если приёмник отказался принять строку.
+	bool section(const char *title, const char *name = nullptr)
+	{
+		line("%s", "");
+		if(name) line("%u. %s — %s", ++number, title, name);
+		else line("%u. %s", ++number, title);
+		return ok;
+	}
+};
+
+// Записывает название, адрес OneWire при наличии и показание температурного датчика.
+// Принимает присутствующий sensor и добавляет код его ошибки, если она зарегистрирована.
+static void reportTemperature(StateReport &report, sensorTemp &sensor)
 {
-	const int16_t value = sensor.get_Temp();
-	if(web) _ftoa(buf, (float)value / 100.0, 2);
-	else _dtoa(buf, value, 2);
+	char address[20] = "";
+	if(sensor.get_fAddress()) {
+		const uint8_t *bytes = sensor.get_address();
+		m_snprintf(address, sizeof(address), " [%02X%02X%02X%02X%02X%02X%02X%02X]",
+		           unsigned(bytes[0]), unsigned(bytes[1]), unsigned(bytes[2]), unsigned(bytes[3]),
+		           unsigned(bytes[4]), unsigned(bytes[5]), unsigned(bytes[6]), unsigned(bytes[7]));
+	}
+	const int value = sensor.get_Temp();
+	const int error = sensor.get_lastErr();
+	if(value == STARTTEMP || value == ERROR_TEMPERATURE) {
+		report.line("%s%s %s: показание недоступно", sensor.get_name(), address, sensor.get_note());
+		if(error != OK) report.line("  Код ошибки: %d", error);
+	}
+	else if(error != OK)
+		report.line("%s%s %s: %.2d °C, ошибка %d", sensor.get_name(), address, sensor.get_note(), value, error);
+	else
+		report.line("%s%s %s: %.2d °C", sensor.get_name(), address, sensor.get_note(), value);
 }
 
-// Дописывает строку датчика sensor в buf; wide добавляет имя и адрес.
-// web сохраняет веб-формат температуры и вывод отсутствующего датчика.
-// В письме вызывающий пропускает отсутствующие датчики и завершает строку через SMTP.
-void appendReportTemperature(char *buf, sensorTemp &sensor, bool wide, bool web)
+// Записывает сохранённый код ПЧ и его расшифровку по правилам выбранного драйвера.
+// Работает с уже обновлённым состоянием, сетевой обмен с приводом не выполняет.
+static void reportInverterState(StateReport &report)
 {
-	const char *name = sensor.get_name();
-	if(wide) {
-		strcat(buf, name);
-		for(size_t width = strlen(name); width < 8; ++width) strcat(buf, " ");
-		strcat(buf, "[");
-		strcat(buf, addressToHex(sensor.get_address()));
-		strcat(buf, "] ");
-		strcat(buf, sensor.get_note());
-		strcat(buf, ": ");
-	} else {
-		strcat(buf, sensor.get_note());
-		strcat(buf, " (");
-		strcat(buf, name);
-		strcat(buf, "): ");
-	}
-
-	if(web && !sensor.get_present()) {
-		strcat(buf, " absent\r\n");
-		return;
-	}
-	appendReportTemperatureValue(buf, sensor, web);
-
-	const auto error = sensor.get_lastErr();
-	if(error != OK) {
-		strcat(buf, " error:");
-		_itoa(error, buf);
-	}
-	if(web) strcat(buf, "\r\n");
-}
-
-// Отправляет HTTP-заголовок и текст отчёта state.txt в сокет потока thread.
-// Состояние теплового насоса читает из HP, значение не возвращает.
-void get_txtState(uint8_t thread)
-{   uint8_t i,j; 
-    int16_t x; 
-     get_Header(thread, "state.txt");
-     // Текст аварии и текст предупреждения нужны по очереди, поэтому помещаются в один
-     // буфер: ErrorEvent на стеке занимает 188 байт, а это веб-задача.
-     char warningText[160];
-     const ErrorEventInfo error = HP.get_errorInfo(warningText, sizeof(warningText));
-     if(error.code) sendPrintfRTOS(thread, "\n  1. Тепловой насос\r\nСостояниеТН: %s\r\nПоследняя ошибка: %d %s\r\n", HP.StateToStr(), error.code, warningText);
-     else sendPrintfRTOS(thread, "\n  1. Тепловой насос\r\nСостояниеТН: %s\r\nПоследняя ошибка: -\r\n", HP.StateToStr());
-     const WarningRecord warning = HP.get_lastWarning(warningText, sizeof(warningText));
-     if(warning.code) sendPrintfRTOS(thread, "Последнее предупреждение: %d %s\r\n", warning.code, warningText);
-     else sendPrintfRTOS(thread, "Последнее предупреждение: -\r\n");
-     
-     // Состояние ТН
-     strcpy(Socket[thread].outBuf,"Режим работы:");strcat(Socket[thread].outBuf,HP.TestToStr()); 
-     strcat(Socket[thread].outBuf,"\r\nПоследняя перезагрузка: ");DecodeTimeDate(HP.get_startDT(),Socket[thread].outBuf); 
-     strcat(Socket[thread].outBuf,"\r\nВремя с последней перезагрузки: "); TimeIntervalToStr(HP.get_uptime(),Socket[thread].outBuf);  
-     strcat(Socket[thread].outBuf,"\r\nПричина последней перезагрузки: ");strcat(Socket[thread].outBuf,ResetCause()); 
-       
-     strcat(Socket[thread].outBuf,"\r\n\r\n  2. Датчики температуры\r\n");
-     for(i = 0; i < TNUMBER; ++i)
-         appendReportTemperature(Socket[thread].outBuf, HP.sTemp[i], true, true);
-      if (HP.get_modeHouse() ==pCOOL) strcat(Socket[thread].outBuf,"Внимание! ТН в режиме охлаждения роли испарителя и конденсатора меняются местами");
-      sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-      
-      strcpy(Socket[thread].outBuf,"\n  3. Аналоговые датчики\r\n"); // Новый пакет
-      for(i=0;i<ANUMBER;i++)   // Информация по  датчикам температуры
-         {   
-            strcat(Socket[thread].outBuf,HP.sADC[i].get_name()); if((x=8-strlen(HP.sADC[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sADC[i].get_note());  strcat(Socket[thread].outBuf,": "); 
-            if (HP.sADC[i].get_present()) 
-                { 
-                  _ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_Value()/100.0,2); if (HP.sADC[i].get_lastErr()!=OK ) { strcat(Socket[thread].outBuf," error:"); _itoa(HP.sADC[i].get_lastErr(),Socket[thread].outBuf); }
-                  STR_END; 
-      
-                } 
-            else strcat(Socket[thread].outBuf," absent\r\n"); 
-         }
-   
-       strcat(Socket[thread].outBuf,"\n  4. Датчики 'сухой контакт'\r\n");
-       for(i=0;i<INUMBER;i++)  
-           {
-            strcat(Socket[thread].outBuf,HP.sInput[i].get_name()); if((x=8-strlen(HP.sInput[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sInput[i].get_note());  strcat(Socket[thread].outBuf,": "); 
-      
-            if (HP.sInput[i].get_present()) 
-                { 
-                  _itoa(HP.sInput[i].get_Input(),Socket[thread].outBuf); 
-                  strcat(Socket[thread].outBuf," alarm:"); _itoa(HP.sInput[i].get_alarmInput(),Socket[thread].outBuf); STR_END;   
-                }
-                else strcat(Socket[thread].outBuf," absent\r\n");      
-           }
-       
-              
-       strcat(Socket[thread].outBuf,"\n  5. Реле\r\n");
-       for(i=0;i<RNUMBER;i++)  
-           {
-            strcat(Socket[thread].outBuf,HP.dRelay[i].get_name()); if((x=8-strlen(HP.dRelay[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.dRelay[i].get_note());  strcat(Socket[thread].outBuf,": "); 
-      
-            if (HP.dRelay[i].get_present()) _itoa(HP.dRelay[i].get_Relay(),Socket[thread].outBuf); 
-            else strcat(Socket[thread].outBuf," absent"); 
-            STR_END;         
-           }
-       #ifdef EEV_DEF
-        strcat(Socket[thread].outBuf,"\n  6. ЭРВ - ");  strcat(Socket[thread].outBuf,HP.dEEV.get_note()); STR_END;
-        if (HP.dEEV.get_present()) 
-         {
-             strcat(Socket[thread].outBuf,"Минимальное положение (шаги): ");  _itoa(HP.dEEV.get_minEEV(),Socket[thread].outBuf); STR_END;
-             strcat(Socket[thread].outBuf,"Полное открыте (шаги):");  _itoa(HP.dEEV.get_maxEEV(),Socket[thread].outBuf);STR_END;
-             strcat(Socket[thread].outBuf,"Правило управления ЭРВ: ");
-             HP.dEEV.get_ruleEEVtext(Socket[thread].outBuf); STR_END;
-             strcat(Socket[thread].outBuf,"\nТекущее положение: ");
-#ifdef EEV_PREFER_PERCENT
-			_dtoa(Socket[thread].outBuf, HP.dEEV.calc_percent(HP.dEEV.get_EEV()), 2);
-#else
-			_itoa(HP.dEEV.get_EEV(),Socket[thread].outBuf);
-#endif
-            STR_END;
-             strcat(Socket[thread].outBuf,"Текущий перегрев (градусы): ");  _ftoa(Socket[thread].outBuf,(float)HP.dEEV.get_Overheat()/100.0,2); STR_END;
-         }  
-        #else
-        strcat(Socket[thread].outBuf,"\n  6. EEV absent\r\n");    
-        #endif
-         
-       strcat(Socket[thread].outBuf,"\n  7. Частотный преобразователь\r\n");
-       if (HP.dFC.get_present()) 
-         {
+	const int16_t code = HP.dFC.get_state();
 #ifdef FC_VACON
-             strcat(Socket[thread].outBuf,"Целевая скорость [%]: ");    _ftoa(Socket[thread].outBuf,(float)HP.dFC.get_target()/100.0,2); STR_END;
-             strcat(Socket[thread].outBuf,"Текущая частота [Гц]: ");    _ftoa(Socket[thread].outBuf,(float)HP.dFC.get_frequency()/100.0,2); STR_END;
+	char description[80] = "";
+	constexpr uint16_t statusBits = FC_S_RDY | FC_S_RUN | FC_S_DIR | FC_S_FLT | FC_S_W | FC_S_Z;
+	if(code & statusBits) HP.dFC.get_infoFC_status(description, code);
+	const char *meaning = description[0] ? description : "неизвестное состояние";
 #else
-              strcat(Socket[thread].outBuf,"Целевая частота [Гц]: ");    _ftoa(Socket[thread].outBuf,(float)HP.dFC.get_target()/100.0,2); STR_END;
-              strcat(Socket[thread].outBuf,"Текущая частота [Гц]: ");    _ftoa(Socket[thread].outBuf,(float)HP.dFC.get_frequency()/100.0,2); STR_END;
+	const char *meaning;
+	switch(code) {
+	case -1: meaning = "блокировка"; break;
+	case 0: meaning = "начальное состояние"; break;
+	case 2: meaning = "остановлен"; break;
+	case 3: meaning = "вращение"; break;
+	case 4: meaning = "остановка с выбегом"; break;
+	case 5: meaning = "толчковый ход"; break;
+	case 6: meaning = "торможение постоянным током"; break;
+	case 7: meaning = "повторная попытка"; break;
+	case 8: meaning = "аварийное отключение"; break;
+	case 9: meaning = "пониженное напряжение"; break;
+	default: meaning = "неизвестное состояние"; break;
+	}
 #endif
-              strcat(Socket[thread].outBuf,"Текущая мощность [кВт]: ");  _ftoa(Socket[thread].outBuf,(float)HP.dFC.get_power()/1000.0,3); STR_END;
-#ifdef FC_ANALOG_CONTROL // Аналоговое управление
-              strcat(Socket[thread].outBuf,"ЦАП дискреты: ");            _itoa(HP.dFC.get_DAC(),Socket[thread].outBuf); STR_END;
-#endif
-              }
-        else strcat(Socket[thread].outBuf,"FC absent\r\n");    
-
-        strcat(Socket[thread].outBuf,"\n  8. Электросчетчик SDM\r\n");
-         #ifdef USE_ELECTROMETER_SDM
-           TXT_KEYS("sdm",
-           	{ "Текущее входное напряжение [В]: ", sdm_VOLTAGE },
-           	{ "Текущий потребляемый ток ТН [А]: ", sdm_CURRENT },
-           	{ "Текущая потребляемая активная мощность ТН [Вт]: ", sdm_ACPOWER },
-           	{ "Коэффициент мощности: ", sdm_POW_FACTOR },
-           	{ "Угол фазы (градусы): ", sdm_PHASE },
-           	{ "Суммарная активная энергия [кВт/ч]: ", sdm_ACENERGY },
-           	{ "Cостояние связи со счетчиком: ", sdm_LINK });
-         #else
-           strcat(Socket[thread].outBuf,"SDM absent\r\n");
-         #endif  
-   
-   strcat(Socket[thread].outBuf,"\n  9. Частотные датчики потока\r\n");
-     for(i=0;i<FNUMBER;i++)  
-           {
-            strcat(Socket[thread].outBuf,HP.sFrequency[i].get_name()); if((x=8-strlen(HP.sFrequency[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sFrequency[i].get_note());  strcat(Socket[thread].outBuf,": "); 
-            if (HP.sFrequency[i].get_present()) _ftoa(Socket[thread].outBuf,(float)HP.sFrequency[i].get_Value()/1000.0,3);
-            else strcat(Socket[thread].outBuf," absent"); 
-            STR_END;         
-           }
-        
-  sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));  
- 
-  get_Counts(Socket[thread].outBuf); // Счетчики
-  sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));     
-   
+	report.line("Код состояния: %d (%s)", code, code == ERR_LINK_FC ? "нет связи" : meaning);
 }
 
+// Формирует разделы состояния ТН из сохранённых показаний и настроек HP.
+// Буфер принадлежит вызывающему, результат равен false при отказе write.
+bool writeStateReport(char *buffer, bool (*write)(void *, const char *), void *context)
+{
+	StateReport report{buffer, write, context, true, 0};
+	char date[NOW_DATE_LEN], time[NOW_TIME_LEN];
+	report.line("Народный контроллер теплового насоса v%s", VERSION);
+	report.line("Сборка: %s %s", __DATE__, __TIME__);
+	report.line("Отчёт сформирован: %s %s", NowDateToStr(date), NowTimeToStr(time));
+
+	report.section("Тепловой насос");
+	report.line("Состояние ТН: %s", HP.StateToStr());
+	report.line("Последнее решение автоматики: %s", Ret_Text(HP.get_ret()));
+	{
+		char message[sizeof(ErrorEvent::text)];
+		const auto error = HP.get_errorInfo(message, sizeof(message));
+		if(error.code) report.line("Активная авария: %d %s", error.code, message);
+		else report.line("Активная авария: —");
+		const auto warning = HP.get_lastWarning(message, sizeof(message));
+		if(warning.code) report.line("Последнее предупреждение: %d %s", warning.code, message);
+		else report.line("Последнее предупреждение: —");
+	}
+	strcpy(buffer, "Последняя перезагрузка: ");
+	DecodeTimeDate(HP.get_startDT(), buffer);
+	if(report.ok) report.ok = write(context, buffer);
+	strcpy(buffer, "Время с последней перезагрузки: ");
+	TimeIntervalToStr(HP.get_uptime(), buffer);
+	if(report.ok) report.ok = write(context, buffer);
+	report.line("Причина перезагрузки: %s", ResetCause());
+
+	bool heading = false;
+	for(auto &sensor : HP.sTemp) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Датчики температуры");
+		reportTemperature(report, sensor);
+	}
+	heading = false;
+	for(auto &sensor : HP.sADC) {
+		if(!sensor.Device::get_present()) continue;
+		if(!heading) heading = report.section("Аналоговые датчики");
+		const int error = sensor.get_lastErr();
+		if(!sensor.get_present())
+			report.line("%s %s: показание недоступно (код %d)", sensor.get_name(), sensor.get_note(), error);
+		else if(error != OK)
+			report.line("%s %s: %.2d бар, ошибка %d", sensor.get_name(), sensor.get_note(), sensor.get_Value(), error);
+		else
+			report.line("%s %s: %.2d бар", sensor.get_name(), sensor.get_note(), sensor.get_Value());
+	}
+	heading = false;
+	for(auto &sensor : HP.sInput) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Датчики «сухой контакт»");
+		report.line("%s %s: %d, аварийный уровень: %d", sensor.get_name(), sensor.get_note(), sensor.get_Input(), sensor.get_alarmInput());
+	}
+	heading = false;
+	for(auto &relay : HP.dRelay) {
+		if(!relay.get_present()) continue;
+		if(!heading) heading = report.section("Реле");
+		report.line("%s %s: %s", relay.get_name(), relay.get_note(), relay.get_Relay() ? "вкл" : "выкл");
+	}
+#ifdef EEV_DEF
+	if(HP.dEEV.get_present() && report.section("ЭРВ")) {
+		report.line("Текущее положение [шаги]: %d", HP.dEEV.get_EEV());
+		report.line("Целевой перегрев: %.2d °C", HP.dEEV.get_tOverheat());
+		report.line("Текущий перегрев: %.2d °C", HP.dEEV.get_Overheat());
+#ifdef TCOMPIN
+		auto &sensor = HP.sTemp[TCOMPIN];
+		auto &pressure = HP.sADC[PEVA];
+		if(sensor.get_present() && pressure.Device::get_present()) {
+			const bool readOK = sensor.get_lastErr() == OK && sensor.get_lastTemp() != STARTTEMP;
+			const bool valid = sensor.circuitTemperature(readOK, readOK).valid;
+			if(valid && pressure.get_present() && pressure.get_lastErr() == OK && pressure.Temp != ERROR_TEMPERATURE)
+				report.line("Перегрев 2 (на входе компрессора): %.2d °C", HP.dEEV.OverheatTCOMP);
+			else
+				report.line("Перегрев 2 (на входе компрессора): показание недоступно");
+		}
+#endif
+	}
+#endif
+	if(HP.dFC.get_present() && report.section("Инвертор", HP.dFC.get_name())) {
+		reportInverterState(report);
+		report.line("Целевая частота: %.2d Гц", HP.dFC.get_target());
+		report.line("Текущая частота: %.2d Гц", HP.dFC.get_frequency());
+		report.line("Текущая мощность: %.3d кВт", HP.dFC.get_power());
+	}
+#ifdef USE_ELECTROMETER_SDM
+	if(report.section("Электросчётчик SDM")) {
+#ifdef DEMO
+		report.line("Физический счётчик не опрашивается в режиме DEMO.");
+#else
+		if(!HP.dSDM.hasReadingLink()) {
+			report.line("Счётчик не отвечает или недоступен по Modbus.");
+		} else {
+			// Подписи и ключи показаний SDM в порядке вывода.
+			const char *const fields[][2] = {
+				{"Напряжение [В]: ", sdm_VOLTAGE}, {"Ток ТН [А]: ", sdm_CURRENT},
+				{"Активная мощность ТН [Вт]: ", sdm_ACPOWER}, {"Коэффициент мощности: ", sdm_POW_FACTOR},
+				{"Суммарная активная энергия [кВт·ч]: ", sdm_ACENERGY}
+			};
+			for(const auto &field : fields) {
+				if(!report.ok) break;
+				strcpy(buffer, field[0]);
+				api_text_cat(buffer, STATE_REPORT_LINE_SIZE, "sdm", field[1]);
+				report.ok = write(context, buffer);
+			}
+		}
+#endif
+	}
+#endif
+	heading = false;
+	for(auto &sensor : HP.sFrequency) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Частотные датчики потока");
+		report.line("%s %s: %.3d м³/ч", sensor.get_name(), sensor.get_note(), sensor.get_Value());
+	}
+	return report.ok;
+}
+
+// Накопленные байты отчёта, ожидающие отправки по HTTP.
+struct HttpStateReport {
+	uint8_t thread;  // Веб-поток, которому принадлежит выходной буфер.
+	uint16_t used;   // Занятая часть порции в начале буфера.
+};
+
+// Добавляет строку и CRLF в порцию веб-потока из context.
+// Возвращает false, если отправить предыдущую порцию не удалось.
+static bool writeHttpStateLine(void *context, const char *line)
+{
+	auto &report = *static_cast<HttpStateReport *>(context);
+	char *out = Socket[report.thread].outBuf;
+	const size_t length = strlen(line);
+	if(report.used + length + 2 > W5200_MAX_LEN) {
+		if(sendBufferRTOS(report.thread, (const uint8_t *)out, report.used) != report.used) return false;
+		report.used = 0;
+	}
+	memcpy(out + report.used, line, length);
+	report.used += length;
+	out[report.used++] = '\r';
+	out[report.used++] = '\n';
+	return true;
+}
+
+// Выдаёт HTTP-вложение state.txt через сокет потока thread.
+// Использует его выходной буфер под порцию и рабочую строку отчёта.
+void get_txtState(uint8_t thread)
+{
+	char *out = Socket[thread].outBuf;
+	attachmentHeader(out, WEB_HEADER_TEXT_ATTACH, "state.txt");
+	const size_t length = strlen(out);
+	if(sendPacketRTOS(thread, (const uint8_t *)out, length) != length) return;
+	HttpStateReport report{thread, 0};
+	if(writeStateReport(out + W5200_MAX_LEN, writeHttpStateLine, &report) && report.used)
+		sendBufferRTOS(thread, (const uint8_t *)out, report.used);
+}
 
 // Подписи и ключи разделов settings.txt в порядке вывода.
 static const TxtKey txt_boilerEnabled[] = {
@@ -928,7 +971,7 @@ static void sendSettingsSensors(uint8_t thread)
 
               if (HP.sTemp[i].get_present())
                 {
-                  strcat(Socket[thread].outBuf," T=");      appendReportTemperatureValue(Socket[thread].outBuf, HP.sTemp[i], true);
+                  strcat(Socket[thread].outBuf," T=");      appendSettingsTemperature(Socket[thread].outBuf, HP.sTemp[i]);
                   strcat(Socket[thread].outBuf,", Tmin=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_minTemp()/100.0,2);
                   strcat(Socket[thread].outBuf,", Tmax=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_maxTemp()/100.0,2);
                   strcat(Socket[thread].outBuf,", Terr=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_errTemp()/100.0,2);
@@ -1119,7 +1162,7 @@ static void sendSettingsMeterAndFlow(uint8_t thread)
 void get_txtSettings(uint8_t thread)
 {
      get_Header(thread, "settings.txt");
-     // Один буфер на текст аварии и на текст предупреждения, см. get_txtState.
+     // Один буфер на текст аварии и на текст предупреждения, для экономии стека веб-задачи.
      char warningText[160];
      const ErrorEventInfo error = HP.get_errorInfo(warningText, sizeof(warningText));
      if(error.code) sendPrintfRTOS(thread, "Состояние ТН: %s\r\nПоследняя ошибка: %d %s\r\n", HP.StateToStr(), error.code, warningText);

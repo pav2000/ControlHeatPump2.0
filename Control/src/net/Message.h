@@ -35,7 +35,7 @@
 
 // SMTP: константы протокола (RFC 5321/5322)
 #define SMTP_CRLF        "\r\n"             // ЕДИНСТВЕННЫЙ допустимый разделитель строк в SMTP, cStrEnd ("\n") здесь применять нельзя
-#define LEN_MAILBUF      1536               // Рабочая область для сборки строк тела письма и приема вывода get_Counts()
+#define LEN_MAILBUF      1536               // Рабочая область для письма и SMS
 #define SMTP_MAX_LINE    900                // Порог разрезания строки тела, RFC 5321 разрешает до 998 без CRLF
 #define SMTP_FLUSH_AT    1400               // Порог сброса накопителя в сокет
 #define SMTP_MAX_SEND    1024               // Предел одной записи в сокет, заведомо меньше W5100.SSIZE (2048):
@@ -119,13 +119,15 @@ class Message
      boolean setTestSMS();                                                  // Установить (сформировать) тестовое СМС, отправка sendMessage();  
      boolean sendMessage();                                                 // Послать уведомление согласно выбранных настроек сформированное setMessage
      boolean dnsUpdate();                                                   // Обновление IP адресов серверов через dns
-     // Вывод тела письма. Публичные, т.к. вызываются из get_mailState() в WebFiles.cpp.
+  private:
+     // Вывод тела письма и общего отчёта о состоянии.
      // Использовать ТОЛЬКО внутри сеанса sendMail(), между DATA и завершающей точкой.
      // Входной буфер НЕ изменяется, поэтому можно передавать и строковые константы.
      void    smtpWriteBody(const char *line);                               // ЕДИНСТВЕННАЯ точка вывода строки тела: экранирование точки, разрезание, CRLF
      void    smtpWriteBodyLen(const char *line, uint16_t len);              // То же, но длина задана явно (строка может быть не завершена нулем)
      void    smtpWriteBlock(const char *block);                             // Разобрать готовый многострочный блок и вывести построчно
 
+  public:
      // Возвращает адрес получателя письма из текущих настроек.
      // Аргументов нет, память остаётся во владении Message.
      const char *mailRecipient() const { return messageSetting.smtp_RCPTTo; }
@@ -188,7 +190,7 @@ class Message
     //  смещение 0                                  -  tempBuf[LEN_TEMPBUF] - буфер для работы уведомлений, используется и на прием и на отправку, длина до LEN_TEMPBUF
     //  смещение LEN_TEMPBUF                        -  retMail[LEN_RETMAIL] - ответ сервера при отправке почты, длина до  LEN_RETMAIL
     //  смещение LEN_TEMPBUF+LEN_RETMAIL            -  retSMS[LEN_RETSMS]   - ответ сервера при отправке sms, длина до  LEN_RETSMS
-    //  смещение MAILBUF_OFFSET (=448)              -  mailBuf[LEN_MAILBUF] - сборка строк тела письма и прием вывода get_Counts() (он формирует ~1.3 кБ, в tempBuf НЕ помещается)
+    //  смещение MAILBUF_OFFSET (=448)              -  mailBuf[LEN_MAILBUF] - рабочая область письма и SMS
     //  смещение MAILBUF_OFFSET+LEN_MAILBUF (=1984) -  txBuf[LEN_TXBUF]     - накопитель исходящего потока SMTP, чтобы письмо уходило единицами пакетов, а не десятками
     //  ИТОГО занято ~4.3 кБ из 6 кБ. retTest[LEN_RETTEST] хранится отдельно (см. ниже).
     #define MAILBUF_OFFSET  (LEN_TEMPBUF+LEN_RETMAIL+LEN_RETSMS)
