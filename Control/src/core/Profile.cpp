@@ -536,16 +536,17 @@ int32_t Profile::load(int8_t num)
 }
 
 
- // профиль Получить параметры по имени var, результат ДОБАВЛЯЕТСЯ в строку ret
+// Дописывает сведения об активном профиле в буфер ret для ручного переноса.
+// Буфер должен вмещать номер, имя и описание, значения не возвращает.
 void Profile::info_txt(char *ret)
 {
-	strcat(ret, "Номер профиля: ");          _itoa(dataProfile.id + 1, ret);           strcat(ret, "\r\n");
-	strcat(ret, "Имя профиля: ");            strcat(ret, dataProfile.name);           strcat(ret, "\r\n");
-	strcat(ret, "Описание профиля: ");       strcat(ret, dataProfile.note);           strcat(ret, "\r\n");
-	strcat(ret, "Дата изменения профиля: "); DecodeTimeDate(dataProfile.saveTime, ret); strcat(ret, "\r\n");
-	strcat(ret, "CRC16 профиля: ");          strcat(ret, uint16ToHex(crc16));         strcat(ret, "\r\n");
+	strcat(ret, "Активный профиль: ");
+	_itoa(dataProfile.id + 1, ret);
+	strcat(ret, " — ");
+	strcat(ret, dataProfile.name);
+	strcat(ret, "\r\nОписание профиля: ");
+	strcat(ret, dataProfile.note);
 }
-
 
 // Временные данные для профиля
 static type_dataProfile temp_prof;

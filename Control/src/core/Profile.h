@@ -85,7 +85,7 @@ class Profile                         // Класс профиль
     void     invalidate_cache(int8_t cause);                // закрыть кеш после неполной записи или загрузки
     inline boolean cache_used(int8_t num) { return cache_magic[num] == 0xaa; } // слот записан?
     int32_t erase(int8_t num);                              // стереть профайл num из еепром  (ставится признак пусто)
-    void    info_txt(char *ret);                            // текущий профиль строками для settings.txt (номер, имя, описание, дата, CRC)
+    void    info_txt(char *ret);                            // активный профиль для settings.txt (номер, имя, описание)
     int16_t get_lenProfile(){return dataProfile.len;}       // получить длину профиля при записи
     int8_t  get_idProfile(){return dataProfile.id;}         // получить номер текущего профиля
       

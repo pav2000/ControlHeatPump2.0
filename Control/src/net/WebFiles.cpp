@@ -173,39 +173,12 @@ const char index_noSD[] =
 // END GENERATED NO-SD PAGE
 
 
-// Генерация различных файлов для выгрузки
-#define STR_END   strcat(Socket[thread].outBuf,"\r\n")      // Макрос на конец строки
-
-// Значение параметра из реестра (раздел 6.7): name - строка STRCONST, ключ = sect + "." + name строчными
-#define TXT_VAL(sect, name)  api_text_cat(Socket[thread].outBuf, sizeof(Socket[thread].outBuf) - 2, sect, name)
-
-// Строки «подпись значение» таблицей: подписи здесь, значения - из реестра. Буфер уходит в сокет, когда заполнится.
+// Подпись и ключ API для поля текстовой выгрузки настроек.
 struct TxtKey {
-	const char *label; // Подпись в текстовой выгрузке.
-	const char *name;  // Имя параметра в реестре указанного раздела.
+	const char *label; // Подпись перед значением.
+	const char *name;  // Ключ в указанном разделе реестра.
 };
-// Дописывает n строк таблицы t из раздела API sect в буфер веб-потока thread.
-// При заполнении отправляет буфер клиенту, значения не возвращает.
-static void txt_keys(uint8_t thread, const char *sect, const TxtKey *t, uint8_t n)
-{
-	for(uint8_t i = 0; i < n; i++) {
-		if(strlen(Socket[thread].outBuf) > sizeof(Socket[thread].outBuf) - 512) {
-			sendBufferRTOS(thread, (byte*)Socket[thread].outBuf, strlen(Socket[thread].outBuf));
-			Socket[thread].outBuf[0] = 0;
-		}
-		strcat(Socket[thread].outBuf, t[i].label);
-		TXT_VAL(sect, t[i].name);
-		STR_END;
-	}
-}
-// Дописывает таблицу с известным размером в буфер потока thread.
-// Значения берёт из раздела API sect, возвращаемого значения нет.
-template <size_t N>
-static void txt_keys(uint8_t thread, const char *sect, const TxtKey (&table)[N])
-{
-	txt_keys(thread, sect, table, N);
-}
-#define TXT_KEYS(sect, ...) do { static const TxtKey t_[] = { __VA_ARGS__ }; txt_keys(thread, sect, t_, sizeof(t_) / sizeof(t_[0])); } while(0)
+
 extern uint16_t sendPacketRTOS(uint8_t thread, const uint8_t * buf, uint16_t len);
 
 // Формирует HTTP-заголовок вложения в buffer из строки типа attachment и имени file.
@@ -228,20 +201,14 @@ void get_Header(uint8_t thread, const char *name_file)
 	sendPrintfRTOS(thread, " ------ Народный контроллер теплового насоса ver. %s  сборка %s %s ------\r\nКонфигурация: %s: %s\r\nСоздание файла: %s %s \r\n\r\n", VERSION,__DATE__,__TIME__,CONFIG_NAME,CONFIG_NOTE,NowTimeToStr(tb_),NowDateToStr(db_));
 }
 
-// Для settings.txt дописывает показание sensor с прежним округлением.
-// Буфер вызывающего должен вмещать число, значение не возвращается.
-static void appendSettingsTemperature(char *buf, sensorTemp &sensor)
-{
-	_ftoa(buf, (float)sensor.get_Temp() / 100.0, 2);
-}
-
 // Форматирует строки отчёта и передаёт их приёмнику до первого отказа.
-struct StateReport {
+struct TextReport {
 	char *buffer;                         // Рабочая строка, принадлежащая вызывающему.
 	bool (*write)(void *, const char *);  // Приёмник строки без перевода строки.
 	void *context;                        // Данные приёмника.
 	bool ok;                       // Приёмник продолжает принимать строки.
 	unsigned number;               // Номер последнего выведенного раздела.
+	uint16_t capacity;             // Размер рабочего буфера с завершающим нулём.
 
 	// Форматирует строку из format и аргументов; результат отправки сохраняет в ok.
 	// После отказа приёмника форматирование и запись пропускаются.
@@ -250,7 +217,7 @@ struct StateReport {
 		if(!ok) return;
 		va_list args;
 		va_start(args, format);
-		m_vsnprintf(buffer, STATE_REPORT_LINE_SIZE, format, args);
+		m_vsnprintf(buffer, capacity, format, args);
 		va_end(args);
 		ok = write(context, buffer);
 	}
@@ -266,16 +233,28 @@ struct StateReport {
 	}
 };
 
+// Заполняет 17-байтный буфер address адресом OneWire датчика в шестнадцатеричном виде.
+// Возвращает address для привязанного датчика или строку «—» при отсутствии привязки.
+static const char *formatReportAddress(char *address, sensorTemp &sensor)
+{
+	if(!sensor.get_fAddress()) return "—";
+	const uint8_t *bytes = sensor.get_address();
+	m_snprintf(address, 17, "%02X%02X%02X%02X%02X%02X%02X%02X",
+	           unsigned(bytes[0]), unsigned(bytes[1]), unsigned(bytes[2]), unsigned(bytes[3]),
+	           unsigned(bytes[4]), unsigned(bytes[5]), unsigned(bytes[6]), unsigned(bytes[7]));
+	return address;
+}
+
 // Записывает название, адрес OneWire при наличии и показание температурного датчика.
 // Принимает присутствующий sensor и добавляет код его ошибки, если она зарегистрирована.
-static void reportTemperature(StateReport &report, sensorTemp &sensor)
+static void reportTemperature(TextReport &report, sensorTemp &sensor)
 {
 	char address[20] = "";
 	if(sensor.get_fAddress()) {
-		const uint8_t *bytes = sensor.get_address();
-		m_snprintf(address, sizeof(address), " [%02X%02X%02X%02X%02X%02X%02X%02X]",
-		           unsigned(bytes[0]), unsigned(bytes[1]), unsigned(bytes[2]), unsigned(bytes[3]),
-		           unsigned(bytes[4]), unsigned(bytes[5]), unsigned(bytes[6]), unsigned(bytes[7]));
+		address[0] = ' ';
+		address[1] = '[';
+		formatReportAddress(address + 2, sensor);
+		strcat(address, "]");
 	}
 	const int value = sensor.get_Temp();
 	const int error = sensor.get_lastErr();
@@ -291,7 +270,7 @@ static void reportTemperature(StateReport &report, sensorTemp &sensor)
 
 // Записывает сохранённый код ПЧ и его расшифровку по правилам выбранного драйвера.
 // Работает с уже обновлённым состоянием, сетевой обмен с приводом не выполняет.
-static void reportInverterState(StateReport &report)
+static void reportInverterState(TextReport &report)
 {
 	const int16_t code = HP.dFC.get_state();
 #ifdef FC_VACON
@@ -322,7 +301,7 @@ static void reportInverterState(StateReport &report)
 // Буфер принадлежит вызывающему, результат равен false при отказе write.
 bool writeStateReport(char *buffer, bool (*write)(void *, const char *), void *context)
 {
-	StateReport report{buffer, write, context, true, 0};
+	TextReport report{buffer, write, context, true, 0, STATE_REPORT_LINE_SIZE};
 	char date[NOW_DATE_LEN], time[NOW_TIME_LEN];
 	report.line("Народный контроллер теплового насоса v%s", VERSION);
 	report.line("Сборка: %s %s", __DATE__, __TIME__);
@@ -437,16 +416,16 @@ bool writeStateReport(char *buffer, bool (*write)(void *, const char *), void *c
 }
 
 // Накопленные байты отчёта, ожидающие отправки по HTTP.
-struct HttpStateReport {
+struct HttpTextReport {
 	uint8_t thread;  // Веб-поток, которому принадлежит выходной буфер.
 	uint16_t used;   // Занятая часть порции в начале буфера.
 };
 
 // Добавляет строку и CRLF в порцию веб-потока из context.
 // Возвращает false, если отправить предыдущую порцию не удалось.
-static bool writeHttpStateLine(void *context, const char *line)
+static bool writeHttpTextLine(void *context, const char *line)
 {
-	auto &report = *static_cast<HttpStateReport *>(context);
+	auto &report = *static_cast<HttpTextReport *>(context);
 	char *out = Socket[report.thread].outBuf;
 	const size_t length = strlen(line);
 	if(report.used + length + 2 > W5200_MAX_LEN) {
@@ -460,26 +439,34 @@ static bool writeHttpStateLine(void *context, const char *line)
 	return true;
 }
 
-// Выдаёт HTTP-вложение state.txt через сокет потока thread.
-// Использует его выходной буфер под порцию и рабочую строку отчёта.
-void get_txtState(uint8_t thread)
+// Передаёт текстовое вложение name, используя writer и рабочий буфер веб-потока thread.
+// Прекращает выдачу после отказа отправки, значения не возвращает.
+static void sendTextAttachment(uint8_t thread, const char *name,
+                               bool (*writer)(char *, bool (*)(void *, const char *), void *))
 {
 	char *out = Socket[thread].outBuf;
-	attachmentHeader(out, WEB_HEADER_TEXT_ATTACH, "state.txt");
+	attachmentHeader(out, WEB_HEADER_TEXT_ATTACH, name);
 	const size_t length = strlen(out);
 	if(sendPacketRTOS(thread, (const uint8_t *)out, length) != length) return;
-	HttpStateReport report{thread, 0};
-	if(writeStateReport(out + W5200_MAX_LEN, writeHttpStateLine, &report) && report.used)
+	HttpTextReport report{thread, 0};
+	if(writer(out + W5200_MAX_LEN, writeHttpTextLine, &report) && report.used)
 		sendBufferRTOS(thread, (const uint8_t *)out, report.used);
+}
+
+// Выдаёт HTTP-вложение state.txt через веб-поток thread.
+// Формирует строки общего отчёта и передаёт их клиенту.
+void get_txtState(uint8_t thread)
+{
+	sendTextAttachment(thread, "state.txt", writeStateReport);
 }
 
 // Подписи и ключи разделов settings.txt в порядке вывода.
 static const TxtKey txt_boilerEnabled[] = {
-	{ "Бойлер:", boil_BOILER_ON }
+	{ "Бойлер включён: ", boil_BOILER_ON }
 };
 
 static const TxtKey txt_climateTarget[] = {
-	{ "Алгоритм работы отопления: ", hp_RULE },
+	{ "Алгоритм: ", hp_RULE },
 	{ "Целевая температура дома (C°): ", hp_TEMP1 },
 	{ "Целевая температура обратки (C°):", hp_TEMP2 },
 	{ "Что является целью: ", hp_TARGET },
@@ -552,7 +539,6 @@ static const TxtKey txt_boilerOptions[] = {
 static const TxtKey txt_boilerSchedule[] = {
 	{ "Использование расписания: ", boil_SCHEDULER_ON },
 	{ "Работа по расписанию только для ТЭНа: ", boil_SCHEDULER_ADDHEAT },
-	{ "", boil_SCHEDULER }
 };
 
 static const TxtKey txt_heatPumpOptions[] = {
@@ -610,7 +596,8 @@ static const TxtKey txt_networkAddress[] = {
 	{ "DNS сервер: ", net_DNS },
 	{ "Шлюз: ", net_GATEWAY },
 	{ "Маска подсети: ", net_SUBNET },
-	{ "MAC адрес контроллера: ", net_MAC }
+	{ "MAC адрес контроллера: ", net_MAC },
+	{ "Порт веб-сервера: ", net_PORT }
 };
 
 static const TxtKey txt_networkAccess[] = {
@@ -624,12 +611,11 @@ static const TxtKey txt_networkWatchdog[] = {
 	{ "Проверка ping до сервера: ", net_PING_TIME },
 	{ "Адрес пингуемого сервера: ", net_PING_ADR },
 	{ "Контроль связи с чипом Wiznet W5xxx раз 10 сек.: ", net_INIT_W5200 },
-	{ "Время очистки сокетов Wiznet W5xxx: ", net_RES_SOCKET }
+	{ "Время очистки сокетов Wiznet W5xxx: ", net_RES_SOCKET },
+	{ "Время сброса Wiznet W5xxx: ", net_RES_W5200 }
 };
 
 static const TxtKey txt_clock[] = {
-	{ "Установленная дата: ", time_DATE },
-	{ "Установленное время: ", time_TIME },
 	{ "Адрес NTP сервера: ", time_NTP },
 	{ "Синхронизация времени по NTP раз в сутки: ", time_UPDATE },
 	{ "Синхронизация раз в час с I2C часами: ", time_UPDATE_I2C }
@@ -663,7 +649,6 @@ static const TxtKey txt_sms[] = {
 	{ "Посылать уведомления по SMS: ", mess_SMS },
 	{ "Телефон получателя: ", mess_SMS_PHONE },
 	{ "Сервис отправки SMS: ", mess_SMS_SERVICE },
-	{ "Адрес сервиса отправки SMS: ", mess_SMS_IP }
 };
 
 static const TxtKey txt_mqtt[] = {
@@ -687,14 +672,13 @@ static const TxtKey txt_narodmon[] = {
 	{ "Адрес сервиса: ", mqtt_ADR_NARMON },
 	{ "Порт сервиса: ", mqtt_PORT_NARMON },
 	{ "Логин для входа (получается при регистрации): ", mqtt_LOGIN_NARMON },
-	{ "Личный код для передачи (смотреть в разделе API MQTT сервиса): ", mqtt_PASSWORD_NARMON },
 	{ "Имя устройства (корень всех топиков): ", mqtt_ID_NARMON }
 };
 
 #ifdef EEV_DEF
 static const TxtKey txt_eevPosition[] = {
 	{ "Минимальное положение (шаги): ", eev_MIN },
-	{ "Полное открыте (шаги):", eev_MAX }
+	{ "Полное открытие (шаги): ", eev_MAX }
 };
 #endif
 
@@ -748,10 +732,6 @@ static const TxtKey txt_eevOptions[] = {
 };
 #endif
 
-static const TxtKey txt_fcFrequency[] = {
-	{ "Текущая частота (гц): ", fc_cFC }
-};
-
 #ifdef FC_ANALOG_CONTROL
 static const TxtKey txt_fcDac[] = {
 	{ "Отсчеты ЦАП соответсвующие частоте 0 гц (отсчеты): ", fc_LEVEL0 },
@@ -761,7 +741,6 @@ static const TxtKey txt_fcDac[] = {
 
 #ifndef FC_ANALOG_CONTROL
 static const TxtKey txt_fcModbus[] = {
-	{ "Блокировка инвертора: ", fc_BLOCK },
 	{ "Флаг автоматического сброса не критичной ошибки инвертора: ", fc_AUTO_RESET_FAULT }
 };
 #endif
@@ -810,374 +789,207 @@ static const TxtKey txt_meterLimits[] = {
 };
 #endif
 
-// Общие настройки, климат, ГВС и активный профиль в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsClimate(uint8_t thread)
+// Выводит параметры table из раздела API group по одной строке.
+// При отказе приёмника прекращает чтение параметров, итог хранится в report.ok.
+template <size_t N>
+static void reportSettingsKeys(TextReport &report, const char *group, const TxtKey (&table)[N])
 {
-     strcpy(Socket[thread].outBuf,"\n  1. Общие настройки\r\n");
-     strcat(Socket[thread].outBuf,"Режим работы :");
-     switch ((MODE_HP)HP.get_modeHouse() )   // режим работы отопления
-                   {
-                    case pOFF:  strcat(Socket[thread].outBuf,"Выключено\r\n"); break;
-                    case pHEAT: strcat(Socket[thread].outBuf,"Отопление\r\n"); break;
-                    case pCOOL: strcat(Socket[thread].outBuf,"Охлаждение\r\n"); break;
-                    default:    strcat(Socket[thread].outBuf,"Выключено\r\n"); break;
-                   }
-     txt_keys(thread, "boiler", txt_boilerEnabled);
-
-
-     strcat(Socket[thread].outBuf,"\n  1.1 Отопление\r\n");
-     txt_keys(thread, "heat", txt_climateTarget);
-
-     strcat(Socket[thread].outBuf,"  - Использование ночного тарифа -\r\n");
-     txt_keys(thread, "heat", txt_nightTariff);
-
-     if (HP.get_ruleHeat()!=pHYSTERESIS)
-         {
-         strcat(Socket[thread].outBuf," - ПИД -\r\n");
-         txt_keys(thread, "heat", txt_climatePid);
-         }
-
-     strcat(Socket[thread].outBuf,"  - Опции -\r\n");
-     txt_keys(thread, "heat", txt_weather);
-
-     strcat(Socket[thread].outBuf," - Защиты - \r\n");
-     txt_keys(thread, "heat", txt_climateLimits);
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-
-     strcpy(Socket[thread].outBuf,"\n  1.2 Охлаждение\r\n");
-     txt_keys(thread, "cool", txt_climateTarget);
-
-     if (HP.get_ruleCool()!=pHYSTERESIS)
-         {
-         strcat(Socket[thread].outBuf," - ПИД -\r\n");
-         txt_keys(thread, "cool", txt_climatePid);
-         }
-     strcat(Socket[thread].outBuf," - Опции -\r\n");
-     txt_keys(thread, "cool", txt_weather);
-
-     strcat(Socket[thread].outBuf," - Защиты -\r\n");
-     txt_keys(thread, "cool", txt_climateLimits);
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-
-     strcpy(Socket[thread].outBuf,"\n  1.3 ГВС\r\n");
-     txt_keys(thread, "boiler", txt_boilerTarget);
-
-     strcat(Socket[thread].outBuf," - Использование ночного тарифа - \r\n");
-     txt_keys(thread, "boiler", txt_nightTariff);
-
-     strcat(Socket[thread].outBuf," - Встроенный ТЭН -\r\n");
-     txt_keys(thread, "boiler", txt_boilerHeater);
-
-
-     if (HP.dFC.get_present()) // Только для инвертора
-         {
-         strcat(Socket[thread].outBuf," - ПИД -\r\n");
-         txt_keys(thread, "boiler", txt_boilerPid);
-         }
-
-     strcat(Socket[thread].outBuf," - Защиты при работе теплового насоса -\r\n");
-     txt_keys(thread, "boiler", txt_boilerLimits);
-
-     strcat(Socket[thread].outBuf," - Опции -\r\n");
-     txt_keys(thread, "boiler", txt_boilerOptions);
-
-
-     strcat(Socket[thread].outBuf," - Расписание работы -\r\n");
-     txt_keys(thread, "boiler", txt_boilerSchedule);
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-
-     strcpy(Socket[thread].outBuf,"\n  1.4 Текущий профиль ТН\r\n");
-     HP.Prof.info_txt(Socket[thread].outBuf);
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
+	for(const auto &key : table) {
+		if(!report.ok) return;
+		strcpy(report.buffer, key.label);
+		api_text_cat(report.buffer, report.capacity, group, key.name);
+		report.ok = report.write(report.context, report.buffer);
+	}
 }
 
-// Опции и задержки теплового насоса в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsOptions(uint8_t thread)
+// Выводит настройки климата из раздела group под заголовком title.
+// Для отопления дополнительно включает сохранённые настройки ночного тарифа.
+static void reportClimateSettings(TextReport &report, const char *title, const char *group, bool nightTariff)
 {
-     strcpy(Socket[thread].outBuf,"\n  1.5 Опции ТН\r\n");
-     txt_keys(thread, "ohp", txt_heatPumpOptions);
+	if(!report.section(title)) return;
+	reportSettingsKeys(report, group, txt_climateTarget);
+	if(nightTariff) reportSettingsKeys(report, group, txt_nightTariff);
+	report.line("ПИД");
+	reportSettingsKeys(report, group, txt_climatePid);
+	reportSettingsKeys(report, group, txt_weather);
+	reportSettingsKeys(report, group, txt_climateLimits);
+}
 
+// Преобразует маски часов бойлера в диапазоны и объединяет соседние дни с одинаковыми часами.
+// Использует порядок Пн–Вс и полуоткрытые интервалы, итог записи остаётся в report.ok.
+static void reportBoilerSchedule(TextReport &report, const uint32_t (&schedule)[7])
+{
+	// Сокращения в порядке битовых масок недельного расписания бойлера.
+	static const char *const days[] = {"Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"};
+	for(unsigned day = 0; day < 7 && report.ok;) {
+		const uint32_t hours = schedule[day] & 0xFFFFFFu;
+		unsigned last = day;
+		while(last < 6 && (schedule[last + 1] & 0xFFFFFFu) == hours) ++last;
+		char *end = report.buffer;
+		end += last == day ? m_snprintf(end, report.capacity, "%s:", days[day])
+		                   : m_snprintf(end, report.capacity, "%s–%s:", days[day], days[last]);
+		if(!hours) strcpy(end, " —");
+		for(unsigned hour = 0; hour < 24;) {
+			if(!(hours & (1u << hour))) { ++hour; continue; }
+			const unsigned first = hour;
+			do { ++hour; } while(hour < 24 && (hours & (1u << hour)));
+			end += m_snprintf(end, report.capacity - (end - report.buffer), "%s %02u:00–%02u:00",
+			                  hours & ((1u << first) - 1) ? "," : "", first, hour);
+		}
+		report.ok = report.write(report.context, report.buffer);
+		day = last + 1;
+	}
+}
 
-     strcat(Socket[thread].outBuf," - Настройки контура отопления -\r\n");
-     txt_keys(thread, "ohp", txt_heatingCircuit);
+// Выводит по одной строке на настроенный датчик с параметрами для ручного переноса.
+// Начинает раздел только при наличии хотя бы одного устройства, результат в report.ok.
+static void reportSensorSettings(TextReport &report)
+{
+	bool heading = false;
+	for(auto &sensor : HP.sTemp) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Датчики");
+		char address[17];
+		report.line("%s — %s: OneWire %s; пределы %.2d…%.2d °C; поправка %.2d °C; тест %.2d °C",
+		            sensor.get_name(), sensor.get_note(), formatReportAddress(address, sensor),
+		            sensor.get_minTemp(), sensor.get_maxTemp(), sensor.get_errTemp(), sensor.get_testTemp());
+	}
+	for(auto &sensor : HP.sADC) {
+		if(!sensor.Device::get_present()) continue;
+		if(!heading) heading = report.section("Датчики");
+		report.line("%s — %s: пределы %.2d…%.2d бар; ноль %d отсчётов; коэффициент %.3d; тест %.2d бар",
+		            sensor.get_name(), sensor.get_note(), sensor.get_minValue(), sensor.get_maxValue(),
+		            sensor.get_zeroValue(), sensor.get_transADC(), sensor.get_testValue());
+	}
+	for(auto &sensor : HP.sInput) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Датчики");
+		const auto type = sensor.get_typeInput();
+		report.line("%s — %s: тип %s; аварийный уровень %d; тест %d", sensor.get_name(), sensor.get_note(),
+		            type == pALARM ? "аварийный" : type == pSENSOR ? "рабочий" : type == pPULSE ? "импульсный" : "неизвестный",
+		            sensor.get_alarmInput(), sensor.get_testInput());
+	}
+	for(auto &sensor : HP.sFrequency) {
+		if(!sensor.get_present()) continue;
+		if(!heading) heading = report.section("Датчики");
+		report.line("%s — %s: контроль минимума %s; минимум %.3d м³/ч; коэффициент %.2d имп/л; теплоёмкость %d Дж/(кг·°C); тест %.3d м³/ч",
+		            sensor.get_name(), sensor.get_note(), sensor.get_checkFlow() ? "да" : "нет",
+		            sensor.get_minValue(), int(sensor.get_kfValue()), sensor.get_Capacity(), sensor.get_testValue());
+	}
+}
 
-     strcat(Socket[thread].outBuf," - Времена и задержки -\r\n");
-     txt_keys(thread, "ohp", txt_delays);
-#ifdef DEFROST     // ключи разморозки есть только у воздушного ТН
-     txt_keys(thread, "ohp", txt_defrost);
+// Формирует текстовую выгрузку для ручного переноса текущих настроек.
+// Буфер принадлежит вызывающему, false означает отказ приёмника write.
+static bool writeSettingsReport(char *buffer, bool (*write)(void *, const char *), void *context)
+{
+	TextReport report{buffer, write, context, true, 0, 512};
+	char date[NOW_DATE_LEN], time[NOW_TIME_LEN];
+	report.line("Народный контроллер теплового насоса v%s", VERSION);
+	report.line("Сборка: %s %s", __DATE__, __TIME__);
+	report.line("Конфигурация: %s — %s", CONFIG_NAME, CONFIG_NOTE);
+	report.line("Создание файла: %s %s", NowDateToStr(date), NowTimeToStr(time));
+
+	*buffer = 0;
+	HP.Prof.info_txt(buffer);
+	if(report.ok) report.ok = write(context, buffer);
+
+	report.section("Общие настройки");
+	const auto mode = HP.get_modeHouse();
+	report.line("Режим дома: %s", mode == pHEAT ? "отопление" : mode == pCOOL ? "охлаждение" : "выключено");
+	reportSettingsKeys(report, "ohp", txt_heatPumpOptions);
+	reportSettingsKeys(report, "ohp", txt_heatingCircuit);
+	reportSettingsKeys(report, "ohp", txt_delays);
+#ifdef DEFROST
+	reportSettingsKeys(report, "ohp", txt_defrost);
 #endif
+	reportSettingsKeys(report, "ohp", txt_backupPower);
+	reportSettingsKeys(report, "ohp", txt_panel);
+	strcpy(buffer, "Включённые флаги отладки:");
+	for(uint8_t i = 0; i < DbgCount; ++i) {
+		if(dbgFlags & DbgTable[i].bit) { strcat(buffer, " "); strcat(buffer, DbgTable[i].name); }
+	}
+	if(report.ok) report.ok = write(context, buffer);
 
-     strcat(Socket[thread].outBuf," - Дополнительное оборудование -\r\n");
-     txt_keys(thread, "ohp", txt_backupPower);
-     strcat(Socket[thread].outBuf,"Включённые флаги отладки: ");
-     for(uint8_t i = 0; i < DbgCount; i++) if(dbgFlags & DbgTable[i].bit) { strcat(Socket[thread].outBuf, DbgTable[i].name); strcat(Socket[thread].outBuf, " "); }
-     STR_END;
-     txt_keys(thread, "ohp", txt_panel);
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-}
+	reportClimateSettings(report, "Отопление", "heat", true);
+	reportClimateSettings(report, "Охлаждение", "cool", false);
+	report.section("ГВС");
+	reportSettingsKeys(report, "boiler", txt_boilerEnabled);
+	reportSettingsKeys(report, "boiler", txt_boilerTarget);
+	reportSettingsKeys(report, "boiler", txt_nightTariff);
+	reportSettingsKeys(report, "boiler", txt_boilerHeater);
+	if(HP.dFC.get_present()) reportSettingsKeys(report, "boiler", txt_boilerPid);
+	reportSettingsKeys(report, "boiler", txt_boilerLimits);
+	reportSettingsKeys(report, "boiler", txt_boilerOptions);
+	report.line("Расписание бойлера");
+	reportSettingsKeys(report, "boiler", txt_boilerSchedule);
+	reportBoilerSchedule(report, HP.Prof.Boiler.Schedule);
 
-// Настройки сети и часов в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsNetwork(uint8_t thread)
-{
-     strcpy(Socket[thread].outBuf,"\n\n  1.6 Сетевые настройки\r\n");
-     txt_keys(thread, "net", txt_networkAddress);
-
-     txt_keys(thread, "net", txt_networkAccess);
-
-     txt_keys(thread, "net", txt_networkWatchdog);
-     strcat(Socket[thread].outBuf,"Время сброса Wiznet W5xxx: "); strcat(Socket[thread].outBuf,nameWiznet);strcat(Socket[thread].outBuf,": "); TXT_VAL("net", net_RES_W5200); STR_END;
-     strcat(Socket[thread].outBuf,"\n  1.7 Настройки даты и времени\r\n");
-     txt_keys(thread, "time", txt_clock);
-
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-}
-
-// Настройки уведомлений и телеметрии в отчёте.
-// thread задаёт веб-поток. Оставляет буфер открытым для следующего раздела.
-static void sendSettingsServices(uint8_t thread)
-{
-     strcpy(Socket[thread].outBuf,"\n  1.8 Уведомления\r\n");
-     txt_keys(thread, "message", txt_notification);
-     strcat(Socket[thread].outBuf," - Настройка отправки почты -\r\n");
-     txt_keys(thread, "message", txt_mail);
-     strcat(Socket[thread].outBuf," - Настройка отправки SMS -\r\n");
-     txt_keys(thread, "message", txt_sms);
-     TXT_VAL("message", mess_SMS_NAMEP1); strcat(Socket[thread].outBuf,": "); TXT_VAL("message", mess_SMS_P1); STR_END;
-     TXT_VAL("message", mess_SMS_NAMEP2); strcat(Socket[thread].outBuf,": "); TXT_VAL("message", mess_SMS_P2); STR_END;
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-
-      // MQTT
-     strcpy(Socket[thread].outBuf,"\n  1.9 Настройка MQTT\r\n");
-     txt_keys(thread, "mqtt", txt_mqtt);
-     strcat(Socket[thread].outBuf," - Сервис <Народный мониторинг> -\r\n");
-     txt_keys(thread, "mqtt", txt_narodmon);
-}
-
-// Температурные, аналоговые и дискретные входы в отчёте.
-// thread задаёт веб-поток. Дописывает датчики к блоку MQTT и передаёт блоки клиенту.
-static void sendSettingsSensors(uint8_t thread)
-{
-	uint8_t i, j;
-	int16_t x;
-     strcat(Socket[thread].outBuf,"\n  2.1 Датчики температуры\r\n");
-     for(i=0;i<TNUMBER;i++)   // Информация по  датчикам температуры
-         {
-              strcat(Socket[thread].outBuf,HP.sTemp[i].get_name()); if((x=8-strlen(HP.sTemp[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-              strcat(Socket[thread].outBuf,"["); strcat(Socket[thread].outBuf,addressToHex(HP.sTemp[i].get_address())); strcat(Socket[thread].outBuf,"] ");
-              strcat(Socket[thread].outBuf,HP.sTemp[i].get_note());  strcat(Socket[thread].outBuf,": ");
-
-              if (HP.sTemp[i].get_present())
-                {
-                  strcat(Socket[thread].outBuf," T=");      appendSettingsTemperature(Socket[thread].outBuf, HP.sTemp[i]);
-                  strcat(Socket[thread].outBuf,", Tmin=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_minTemp()/100.0,2);
-                  strcat(Socket[thread].outBuf,", Tmax=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_maxTemp()/100.0,2);
-                  strcat(Socket[thread].outBuf,", Terr=");  _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_errTemp()/100.0,2);
-                  strcat(Socket[thread].outBuf,", Ttest="); _ftoa(Socket[thread].outBuf,(float)HP.sTemp[i].get_testTemp()/100.0,2);
-                  if (HP.sTemp[i].get_lastErr()!=OK) { strcat(Socket[thread].outBuf," error:"); _itoa(HP.sTemp[i].get_lastErr(),Socket[thread].outBuf); }  STR_END;
-                }
-                else strcat(Socket[thread].outBuf," absent \r\n");
-         }
-
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-
-
-      strcpy(Socket[thread].outBuf,"\n  2.2 Аналоговые датчики\r\n");
-      for(i=0;i<ANUMBER;i++)   // Информация по  аналоговым датчикам - например давление
-         {
-            strcat(Socket[thread].outBuf,HP.sADC[i].get_name()); if((x=8-strlen(HP.sADC[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sADC[i].get_note());  strcat(Socket[thread].outBuf,": ");
-            if (HP.sADC[i].get_present())
-                {
-                  strcat(Socket[thread].outBuf," P=");    _ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_Value()/100.0,2);
-                  strcat(Socket[thread].outBuf," Pmin="); _ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_minValue()/100.0,2);
-                  strcat(Socket[thread].outBuf," Pmax="); _ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_maxValue()/100.0,2);
-                  strcat(Socket[thread].outBuf," Ptest=");_ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_testValue()/100.0,2);
-                  strcat(Socket[thread].outBuf," Zero="); _itoa(HP.sADC[i].get_zeroValue(),Socket[thread].outBuf);
-                  strcat(Socket[thread].outBuf," Kof=");  _ftoa(Socket[thread].outBuf,(float)HP.sADC[i].get_transADC(),3);
-                  strcat(Socket[thread].outBuf," Pin=AD");_itoa(HP.sADC[i].get_pinA(),Socket[thread].outBuf);
-                  if (HP.sADC[i].get_lastErr()!=OK ) { strcat(Socket[thread].outBuf," error:"); _itoa(HP.sADC[i].get_lastErr(),Socket[thread].outBuf); }  STR_END;
-                }
-            else strcat(Socket[thread].outBuf," absent \r\n");
-         }
-
-
-       strcat(Socket[thread].outBuf,"\n  2.3 Датчики сухой контакт\r\n");
-       for(i=0;i<INUMBER;i++)
-           {
-            strcat(Socket[thread].outBuf,HP.sInput[i].get_name()); if((x=8-strlen(HP.sInput[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sInput[i].get_note());  strcat(Socket[thread].outBuf,": ");
-
-            if (HP.sInput[i].get_present())
-                {
-                 strcat(Socket[thread].outBuf," In=");       _itoa(HP.sInput[i].get_Input(),Socket[thread].outBuf);
-                 strcat(Socket[thread].outBuf," Alarm=");    _itoa(HP.sInput[i].get_alarmInput(),Socket[thread].outBuf);
-                 strcat(Socket[thread].outBuf," Test=");     _itoa(HP.sInput[i].get_testInput(),Socket[thread].outBuf);
-                 strcat(Socket[thread].outBuf," Pin=");      _itoa(HP.sInput[i].get_pinD(),Socket[thread].outBuf);
-                 strcat(Socket[thread].outBuf," Type=");
-                 switch((int)HP.sInput[i].get_typeInput())
-                   {
-                    case pALARM: strcat(Socket[thread].outBuf,"Alarm"); break;                // 0 Аварийный датчик, его срабатываение приводит к аварии и останове Тн
-                    case pSENSOR:strcat(Socket[thread].outBuf,"Work");  break;                // 1 Обычный датчик, его значение используется в алгоритмах ТН
-                    case pPULSE: strcat(Socket[thread].outBuf,"Pulse"); break;                // 2 Импульсный висит на прерывании и считает частоты - выходная величина ЧАСТОТА
-                    default:     strcat(Socket[thread].outBuf,"err_type"); break;             // Ошибка??
-                   }
-                  if (HP.sInput[i].get_lastErr()!=OK) { strcat(Socket[thread].outBuf," error:"); _itoa(HP.sInput[i].get_lastErr(),Socket[thread].outBuf);}   STR_END;
-                }
-                else strcat(Socket[thread].outBuf," absent \r\n");
-           }
-
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-}
-
-// Реле и электронный регулирующий вентиль в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsRelaysAndEev(uint8_t thread)
-{
-	uint8_t i, j;
-	int16_t x;
-        strcpy(Socket[thread].outBuf,"\n  3.1 Реле\r\n");
-        for(i=0;i<RNUMBER;i++)
-           {
-            strcat(Socket[thread].outBuf,HP.dRelay[i].get_name()); if((x=8-strlen(HP.dRelay[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.dRelay[i].get_note());
-            strcat(Socket[thread].outBuf," Pin:"); _itoa(HP.dRelay[i].get_pinD(),Socket[thread].outBuf); strcat(Socket[thread].outBuf," Status: ");
-
-            if (HP.dRelay[i].get_present()) { _itoa(HP.dRelay[i].get_Relay(),Socket[thread].outBuf); STR_END;}
-            else strcat(Socket[thread].outBuf," absent \r\n");
-           }
-
-       #ifdef EEV_DEF
-       strcat(Socket[thread].outBuf,"\n  3.2 ЭРВ - ");  strcat(Socket[thread].outBuf,HP.dEEV.get_note()); STR_END;
-        if (HP.dEEV.get_present())
-         {
-			 strcat(Socket[thread].outBuf,"Ноги куда присоединен ЭРВ: ");
-			 strcat(Socket[thread].outBuf,"D"); _itoa(PIN_EEV1_D24,Socket[thread].outBuf);
-			 strcat(Socket[thread].outBuf," D");_itoa(PIN_EEV2_D25,Socket[thread].outBuf);
-			 strcat(Socket[thread].outBuf," D");_itoa(PIN_EEV3_D26,Socket[thread].outBuf);
-			 strcat(Socket[thread].outBuf," D");_itoa(PIN_EEV4_D27,Socket[thread].outBuf);STR_END;
-
-			 txt_keys(thread, "eev", txt_eevPosition);
-			 strcat(Socket[thread].outBuf,"Формула перегрева: ");
- 			 HP.dEEV.get_ruleEEVtext(Socket[thread].outBuf); STR_END;
-             strcat(Socket[thread].outBuf,"Алгоритм ЭРВ: ");
-             strcat(Socket[thread].outBuf, GETBIT(HP.dEEV.get_flags(), fEEV_Hybrid) ? "Гибрид" : "ПИД"); STR_END;
-             txt_keys(thread, "eev", txt_eevControl);
-             strcat(Socket[thread].outBuf,"Используемый фреон: ");
-             strcat(Socket[thread].outBuf, noteFreon[HP.dEEV.get_typeFreon()]); STR_END;
-             strcat(Socket[thread].outBuf,"Текущее положение: ");
-#ifdef EEV_PREFER_PERCENT
-			_dtoa(Socket[thread].outBuf, HP.dEEV.calc_percent(HP.dEEV.get_EEV()), 2);
+	reportSensorSettings(report);
+#ifdef EEV_DEF
+	if(HP.dEEV.get_present() && report.section("ЭРВ")) {
+		report.line("Алгоритм: %s", GETBIT(HP.dEEV.get_flags(), fEEV_Hybrid) ? "Гибрид" : "ПИД");
+		strcpy(buffer, "Формула перегрева: ");
+		HP.dEEV.get_ruleEEVtext(buffer);
+		if(report.ok) report.ok = write(context, buffer);
+		report.line("Используемый фреон: %s", noteFreon[HP.dEEV.get_typeFreon()]);
+		reportSettingsKeys(report, "eev", txt_eevPosition);
+		reportSettingsKeys(report, "eev", txt_eevControl);
+		report.line("Корректировка перегрева");
+		reportSettingsKeys(report, "eev", txt_eevCorrection);
+		report.line("Общие параметры ЭРВ");
+		reportSettingsKeys(report, "eev", txt_eevOptions);
+	}
+#endif
+	if(HP.dFC.get_present() && report.section("Инвертор", HP.dFC.get_name())) {
+#ifdef FC_ANALOG_CONTROL
+		report.line("Управление: аналоговое");
+		reportSettingsKeys(report, "fc", txt_fcDac);
 #else
-			_itoa(HP.dEEV.get_EEV(),Socket[thread].outBuf);
+		report.line("Управление: Modbus");
+		reportSettingsKeys(report, "fc", txt_fcModbus);
 #endif
-             STR_END;
-             strcat(Socket[thread].outBuf,"Текущий перегрев (градусы): ");   _ftoa(Socket[thread].outBuf,(float)HP.dEEV.get_Overheat()/100.0,2); STR_END;
-             strcat(Socket[thread].outBuf," - Корректировка перегрева -\r\n");
-             txt_keys(thread, "eev", txt_eevCorrection);
+		reportSettingsKeys(report, "fc", txt_fcPid);
+		reportSettingsKeys(report, "fc", txt_fcProtection);
+		reportSettingsKeys(report, "fc", txt_fcStart);
+		reportSettingsKeys(report, "fc", txt_fcMin);
+		reportSettingsKeys(report, "fc", txt_fcMax);
+		reportSettingsKeys(report, "fc", txt_fcStep);
+	}
+#ifdef USE_ELECTROMETER_SDM
+	report.section("Электросчётчик SDM");
+	reportSettingsKeys(report, "sdm", txt_meterLimits);
+#endif
+	report.section("Сеть и время");
+	reportSettingsKeys(report, "net", txt_networkAddress);
+	reportSettingsKeys(report, "net", txt_networkAccess);
+	reportSettingsKeys(report, "net", txt_networkWatchdog);
+	reportSettingsKeys(report, "time", txt_clock);
 
-             strcat(Socket[thread].outBuf," - Глобальные настройки -\r\n");
-             txt_keys(thread, "eev", txt_eevOptions);
-         }
-        #else
-            strcat(Socket[thread].outBuf,"\n  3.2 EEV absent \r\n");
-        #endif
-       sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
+	report.section("Уведомления и MQTT");
+	reportSettingsKeys(report, "message", txt_notification);
+	report.line("Почта");
+	reportSettingsKeys(report, "message", txt_mail);
+	report.line("SMS");
+	reportSettingsKeys(report, "message", txt_sms);
+	for(unsigned i = 0; i < 2 && report.ok; ++i) {
+		*buffer = 0;
+		api_text_cat(buffer, report.capacity, "message", i ? mess_SMS_NAMEP2 : mess_SMS_NAMEP1);
+		strcat(buffer, ": ");
+		api_text_cat(buffer, report.capacity, "message", i ? mess_SMS_P2 : mess_SMS_P1);
+		report.ok = write(context, buffer);
+	}
+	report.line("MQTT");
+	reportSettingsKeys(report, "mqtt", txt_mqtt);
+	report.line("Народный мониторинг");
+	reportSettingsKeys(report, "mqtt", txt_narodmon);
+	return report.ok;
 }
 
-// Параметры инвертора в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsDrive(uint8_t thread)
-{
-       strcpy(Socket[thread].outBuf,"\n  3.3 Частотный преобразователь\r\n");
-       if (HP.dFC.get_present())
-         {
-         txt_keys(thread, "fc", txt_fcFrequency);
-         #ifdef FC_ANALOG_CONTROL // Аналоговое управление
-              strcat(Socket[thread].outBuf," - Аналоговое управление -\r\n");
-              txt_keys(thread, "fc", txt_fcDac);
-          #else
-             strcat(Socket[thread].outBuf," - Управление идет через Modbus - \r\n");
-             txt_keys(thread, "fc", txt_fcModbus);
-          #endif
-	       txt_keys(thread, "fc", txt_fcPid);
-
-           strcat(Socket[thread].outBuf," - Граничные температуры - \r\n");
-	       txt_keys(thread, "fc", txt_fcProtection);
-
-	       strcat(Socket[thread].outBuf," - Стартовые частоты - \r\n");
-	       txt_keys(thread, "fc", txt_fcStart);
-
-	       strcat(Socket[thread].outBuf," - Минимальные частоты - \r\n");
-	       txt_keys(thread, "fc", txt_fcMin);
-
-	       strcat(Socket[thread].outBuf," - Максимальные частоты - \r\n");
-	       txt_keys(thread, "fc", txt_fcMax);
-
-           strcat(Socket[thread].outBuf," - Ограничение ПИД регулятора - \r\n");
-	       txt_keys(thread, "fc", txt_fcStep);
-	     }
-        else strcat(Socket[thread].outBuf,"FC absent \r\n");
-        sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-}
-
-// Параметры электросчётчика и датчиков потока в отчёте.
-// thread задаёт веб-поток. Передаёт сформированный блок клиенту.
-static void sendSettingsMeterAndFlow(uint8_t thread)
-{
-	uint8_t i, j;
-	int16_t x;
-       strcpy(Socket[thread].outBuf,"\n  3.4. Электросчетчик SDM120\r\n");
-         #ifdef USE_ELECTROMETER_SDM
-           txt_keys(thread, "sdm", txt_meterLimits);
-        #else
-           strcat(Socket[thread].outBuf,"SDM120 absent\r\n");
-         #endif
-
-        strcat(Socket[thread].outBuf,"\n  3.5. Частотные датчики потока\r\n");
-        for(i=0;i<FNUMBER;i++)
-           {
-            strcat(Socket[thread].outBuf,HP.sFrequency[i].get_name()); if((x=8-strlen(HP.sFrequency[i].get_name()))>0) { for(j=0;j<x;j++)  strcat(Socket[thread].outBuf," "); }
-            strcat(Socket[thread].outBuf,HP.sFrequency[i].get_note());  strcat(Socket[thread].outBuf,": ");
-            if (HP.sFrequency[i].get_present())
-            {
-             strcat(Socket[thread].outBuf," Контроль мин. потока: ");  if (HP.sFrequency[i].get_checkFlow())  strcat(Socket[thread].outBuf,(char*)cOne);else strcat(Socket[thread].outBuf,(char*)cZero);
-             strcat(Socket[thread].outBuf,", Минимальный поток (куб/ч)="); _ftoa(Socket[thread].outBuf,(float)HP.sFrequency[i].get_minValue()/1000.0,3);
-             strcat(Socket[thread].outBuf,", Коэффициент (имп*л)=");       _ftoa(Socket[thread].outBuf,(float)HP.sFrequency[i].get_kfValue()/100.0,3);
-             strcat(Socket[thread].outBuf,", Теплоемкость, Дж/(кг*град)="); _ftoa(Socket[thread].outBuf,(float)HP.sFrequency[i].get_Capacity(),3);
-             strcat(Socket[thread].outBuf,", Тест (куб/ч)="); _ftoa(Socket[thread].outBuf,(float)HP.sFrequency[i].get_testValue()/1000,3);
-
-            }
-            else strcat(Socket[thread].outBuf," absent");
-            STR_END;
-           }
-
-     sendBufferRTOS(thread,(byte*)Socket[thread].outBuf,strlen(Socket[thread].outBuf));
-}
-
-// Формирует текстовый отчёт о настройках в буфере веб-потока thread.
-// Передаёт отчёт клиенту этого потока, значения не возвращает.
+// Выдаёт текстовое вложение с настройками через сокет веб-потока thread.
+// Использует его выходной буфер под рабочую строку и отправляемую порцию.
 void get_txtSettings(uint8_t thread)
 {
-     get_Header(thread, "settings.txt");
-     // Один буфер на текст аварии и на текст предупреждения, для экономии стека веб-задачи.
-     char warningText[160];
-     const ErrorEventInfo error = HP.get_errorInfo(warningText, sizeof(warningText));
-     if(error.code) sendPrintfRTOS(thread, "Состояние ТН: %s\r\nПоследняя ошибка: %d %s\r\n", HP.StateToStr(), error.code, warningText);
-     else sendPrintfRTOS(thread, "Состояние ТН: %s\r\nПоследняя ошибка: -\r\n", HP.StateToStr());
-     const WarningRecord warning = HP.get_lastWarning(warningText, sizeof(warningText));
-     if(warning.code) sendPrintfRTOS(thread, "Последнее предупреждение: %d %s\r\n", warning.code, warningText);
-     else sendPrintfRTOS(thread, "Последнее предупреждение: -\r\n");
-	sendSettingsClimate(thread);
-	sendSettingsOptions(thread);
-	sendSettingsNetwork(thread);
-	sendSettingsServices(thread);
-	sendSettingsSensors(thread);
-	sendSettingsRelaysAndEev(thread);
-	sendSettingsDrive(thread);
-	sendSettingsMeterAndFlow(thread);
+	sendTextAttachment(thread, "settings.txt", writeSettingsReport);
 }
 
 // Выгрузка ВСЕЙ микросхемы I2C-памяти одним файлом.
@@ -1296,7 +1108,7 @@ void get_csvChart(uint8_t thread)
 	HP.get_listChart(Socket[thread].outBuf, ";");
 	Socket[thread].outBuf[strlen(Socket[thread].outBuf) - 1] = '\0';
 	if(revision != HP.get_chartRevision()) return;
-	STR_END;
+	strcat(Socket[thread].outBuf, "\r\n");
 	if(sendPacketRTOS(thread, (byte*) Socket[thread].outBuf, strlen(Socket[thread].outBuf)) == 0) return; // передать пакет, при ошибке выйти
 
 	for(uint16_t point = 0; point < points; ++point) {
@@ -1313,7 +1125,7 @@ void get_csvChart(uint8_t thread)
 		}
 		// Не отправляем строку, если шкала или источники изменились при расчёте.
 		if(revision != HP.get_chartRevision()) return;
-		STR_END;
+		strcat(Socket[thread].outBuf, "\r\n");
 		if(sendPacketRTOS(thread, (byte*) Socket[thread].outBuf, strlen(Socket[thread].outBuf)) == 0) return;
 	}
 }

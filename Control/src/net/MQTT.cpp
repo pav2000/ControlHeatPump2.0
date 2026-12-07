@@ -65,7 +65,7 @@ void clientMQTT::initMQTT(uint8_t web_task)
  mqttSettintg.narodMon_serverIP=zeroIP;                   // IP Адрес сервера народного мониторинга
  mqttSettintg.narodMon_port=DEFAULT_PORT_NARMON;          // Адрес порта сервера народного мониторинга (TCP протокол, 8283)
  strcpy(mqttSettintg.narodMon_login,DEFAULT_LOGIN_NARMON);// логин владельца на народном мониторинге (метрика OWNER)
- strcpy(mqttSettintg.narodMon_password,"1234");           // пароль сервера народного мониторинга
+ memset(mqttSettintg.reservedNarodMon, 0, sizeof(mqttSettintg.reservedNarodMon));
  strcpy(mqttSettintg.narodMon_id,"HeatPump");             // Идентификатор клиента на MQTT сервере
 
  dnsUpadateMQTT=false;                                     // Флаг необходимости обновления через dns IP адреса для MQTT
@@ -110,33 +110,6 @@ boolean clientMQTT::dnsUpdate()
 	return ret;
 }
 
-// Записывает настройки MQTT с адреса adr. Возвращает следующий адрес или код ошибки.
-int32_t clientMQTT::save(int32_t adr)
-{
- if (writeEEPROM_I2C(adr, (byte*)&mqttSettintg, sizeof(mqttSettintg))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_WRITE);
- adr=adr+sizeof(mqttSettintg);           // записать параметры MQTT
- return adr;
-}
-// Считать настройки из eeprom i2c на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки
-int32_t clientMQTT::load(int32_t adr)
-{
-  if (readEEPROM_I2C(adr, (byte*)&mqttSettintg, sizeof(mqttSettintg))) { HP.raise_Error(ErrorCatalog::Code::kSETTINGS_READ, nameHeatPump); return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);}  adr=adr+sizeof(mqttSettintg);           // прочитать параметры MQTT
-  return adr;
-}
-// Считать настройки из буфера на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки
-int32_t clientMQTT::loadFromBuf(int32_t adr, byte *buf)
-{
- memcpy((byte*)&mqttSettintg,buf+adr,sizeof(mqttSettintg)); adr=adr+sizeof(mqttSettintg);
- return adr;
-}
-// Рассчитать контрольную сумму для данных на входе входная сумма на выходе новая
-uint16_t clientMQTT::get_crc16(uint16_t crc)
-{
-  uint16_t i;
-  for(i=0;i<sizeof(mqttSettintg);i++) crc=_crc16(crc,*((byte*)&mqttSettintg+i));   // CRC16 настройки MQTT
-  return crc;
-}
-
 // Завершает серию отказов НародМон и возвращает штатный период.
 void clientMQTT::noteNarodMonSuccess()
 {
@@ -147,15 +120,15 @@ void clientMQTT::noteNarodMonSuccess()
 	numErrNARMON = 0;
 }
 
-// Учитывает отказ НародМон, возвращает число отказов до порога редкого периода.
-uint16_t clientMQTT::noteNarodMonFailure()
+// Учитывает отказ отправки TCP-пакета «Народного мониторинга».
+// Аргументов нет. Обновляет счётчик отказов и при достижении порога включает редкую отправку.
+void clientMQTT::noteNarodMonFailure()
 {
 	if(numErrNARMON < NARMON_NUM_ERR_SLOW) ++numErrNARMON;
 	if(numErrNARMON >= NARMON_NUM_ERR_SLOW && !narmonSlow) {
 		narmonSlow = true;
 		journal.jprintf_time((char*)SlowService, get_narodMon_server(), NARMON_SLOW / 60);
 	}
-	return numErrNARMON;
 }
 
 // Учитывает итог result полного цикла, при достижении лимита отключает отправку.
@@ -221,14 +194,13 @@ void clientMQTT::nextStateNARMON()
 }
 
 
-// Публикует один топик, NM выбирает сервер.
+// Публикует один топик на настроенный сервер MQTT или ThingSpeak.
 // link_close закрывает связь, payload заменяет рабочий буфер. Возвращает итог отправки.
-MqttResult clientMQTT::sendTopic(boolean NM, boolean link_close, const char *payload)
+MqttResult clientMQTT::sendTopic(boolean link_close, const char *payload)
 {
-  TYPE_STATE_MQTT state;
   IPAddress tempIP;
   if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS))==pdFALSE) {journal.jprintf((char*)cErrorMutex,__FUNCTION__,MutexWebThreadBusy);return MqttResult::Skipped;} // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
- if (NM) state=stateNARMON; else state=stateMQTT;
+  const TYPE_STATE_MQTT state = stateMQTT;
 
  if (!linkStatusWiznet(false)) {journal.jprintf((char*)"sendTopic:no link.\n");  SemaphoreGive(xWebThreadSemaphore); return MqttResult::Connect;}// Нет связи выходим
 
@@ -247,32 +219,31 @@ MqttResult clientMQTT::sendTopic(boolean NM, boolean link_close, const char *pay
                           {
                           _delay(50);
                           // Пытаемся еще раз узнать адрес через ДНС, возможно он поменялось, если поменялся то меняем не сохраняем настройки
-                          if (NM) {check_address(get_narodMon_server(),tempIP);if (tempIP!=get_narodMon_serverIP()){ set_narodMon_serverIP(tempIP);HP.log_Event("NET", "DNS", "IP-адрес сервера обновлён");}}
-                          else    {check_address(get_mqtt_server(),tempIP);  if (tempIP!=get_mqtt_serverIP())    { set_mqtt_serverIP(tempIP);    HP.log_Event("NET", "DNS", "IP-адрес сервера обновлён");}}
+                          check_address(get_mqtt_server(), tempIP);
+                          if(tempIP != get_mqtt_serverIP()) {
+                              set_mqtt_serverIP(tempIP);
+                              HP.log_Event("NET", "DNS", "IP-адрес сервера обновлён");
+                          }
                            _delay(50);
                           }
                           break;
           case pMQTT_RES: // Предыдущая отправка - был сброс ДНС адреса теперь НАДО ЧИП СБРОСИТЬ
                          Diag.num_resMQTT++;
-                         netChipReinitLocked(false, NM ? "сбои обмена с NarodMon" : "сбои обмена с MQTT");
+                         netChipReinitLocked(false, "сбои обмена с MQTT");
                           _delay(50);
                          break;
      }
- } // if (!connect(NM))
+ } // if (!w5200_MQTT.connected())
 // Попытка соединения - и определение что делаем дальше
          const bool wasDown = state != pMQTT_OK;
-         if (connect(NM))                                        // Попытка соединения
+         if (connect())                                        // Попытка соединения
           {
            const bool published = w5200_MQTT.publish(topic, payload ? payload : temp);
            if(link_close || !published) w5200_MQTT.disconnect();
-           if(wasDown && published) HP.log_Event("NET", NM ? "NarodMon" : "MQTT", "Соединение восстановлено");
+           if(wasDown && published) HP.log_Event("NET", "MQTT", "Соединение восстановлено");
            if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS);
            SemaphoreGive(xWebThreadSemaphore);
-           updateState(NM, published ? pMQTT_OK : pMQTT_SOCK);
-           if(NM) {
-               if(published) noteNarodMonSuccess();
-               else noteNarodMonFailure();
-           }
+           stateMQTT = published ? pMQTT_OK : pMQTT_SOCK;
            return published ? MqttResult::Ok : MqttResult::Publish;
           }
           else                                  // соединение не установлено
@@ -283,48 +254,33 @@ MqttResult clientMQTT::sendTopic(boolean NM, boolean link_close, const char *pay
           journal.jprintf(" %s\n",get_stateMQTT());
           switch(state)  // устанавливаем метод реанимации
                {
-               case pMQTT_OK:   updateState(NM,pMQTT_SOCK); break;
-               case pMQTT_SOCK: updateState(NM,pMQTT_DNS);  break;
-               case pMQTT_DNS:  updateState(NM,pMQTT_RES);  break;
-               case pMQTT_RES:  updateState(NM,pMQTT_OK);   break;
+               case pMQTT_OK:   stateMQTT = pMQTT_SOCK; break;
+               case pMQTT_SOCK: stateMQTT = pMQTT_DNS;  break;
+               case pMQTT_DNS:  stateMQTT = pMQTT_RES;  break;
+               case pMQTT_RES:  stateMQTT = pMQTT_OK;   break;
                }
-           if(NM) noteNarodMonFailure();                             // Добавляем ошибку
            return MqttResult::Connect;
           }
 }
- // Попытаться соеденится с сервером МЮТЕКС уже захвачен!!
-boolean clientMQTT::connect(boolean NM)
+// Подключается к настроенному брокеру MQTT или ThingSpeak под захваченным сетевым семафором.
+// Аргументов нет. Возвращает true, если соединение установлено или уже открыто.
+boolean clientMQTT::connect()
 {
-if (w5200_MQTT.connected()) return true;  // соединено выходим
-w5200_MQTT.setSock(W5200_SOCK_SYS);       // Установить сокет с которым работаем
-if (NM) // В зависимости от того с кем надо соединяться
-         {
-         w5200_MQTT.setServer(mqttSettintg.narodMon_serverIP,mqttSettintg.narodMon_port);                       // установить параметры Народного мониторинга
-         w5200_MQTT.connect(HP.get_netMAC(), mqttSettintg.narodMon_login,mqttSettintg.narodMon_password);       // Соедиенение с народным мониторингом
-         #ifdef MQTT_REPEAT            // разрешен повтор соединения
-         if (!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(HP.get_netMAC(), mqttSettintg.narodMon_login,mqttSettintg.narodMon_password); } // вторая попытка
-         #endif
-         }
-         else
-         {
-          if(HP.clMQTT.get_TSUse())
-               {
-                w5200_MQTT.setServer(mqttSettintg.mqtt_serverIP,mqttSettintg.mqtt_port);
-                w5200_MQTT.connect(mqttSettintg.mqtt_id);   //  установить параметры сервера (используется обращение через ДНС) Соедиенение с ThingSpeak
-                #ifdef MQTT_REPEAT            // разрешен повтор соединения
-                if (!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id); }  // вторая попытка
-                #endif
-               }
-               else
-               {
-                w5200_MQTT.setServer(mqttSettintg.mqtt_serverIP,mqttSettintg.mqtt_port);
-                w5200_MQTT.connect(mqttSettintg.mqtt_id,mqttSettintg.mqtt_login,mqttSettintg.mqtt_password); //  установить параметры сервера Соедиенение с сервером MQTT
-                #ifdef MQTT_REPEAT            // разрешен повтор соединения
-                if (!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id,mqttSettintg.mqtt_login,mqttSettintg.mqtt_password);}   // вторая попытка
-                #endif
-               }
-         }
-return  w5200_MQTT.connected();
+    if(w5200_MQTT.connected()) return true;
+    w5200_MQTT.setSock(W5200_SOCK_SYS);
+    w5200_MQTT.setServer(mqttSettintg.mqtt_serverIP, mqttSettintg.mqtt_port);
+    if(get_TSUse()) {
+        w5200_MQTT.connect(mqttSettintg.mqtt_id);
+#ifdef MQTT_REPEAT
+        if(!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id); }
+#endif
+    } else {
+        w5200_MQTT.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password);
+#ifdef MQTT_REPEAT
+        if(!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password); }
+#endif
+    }
+    return w5200_MQTT.connected();
 }
 
 // Попытаться сбросить системный сокет МЮТЕКС уже захвачен!!
@@ -373,7 +329,6 @@ static const ApiParam apiMqttTab[] = {
 	{ mqtt_IP_NARMON, 0, 0, 0, 0, 1, PT_CALL, PF_RO, MK_IP, M_IP_NARMON, 0 },
 	PN_U16(mqtt_PORT_NARMON, 2, 65533, 1, MO(narodMon_port), 0),
 	PN_STR(mqtt_LOGIN_NARMON,    MO(narodMon_login),    16, PF_NE, 0),
-	PN_STR(mqtt_PASSWORD_NARMON, MO(narodMon_password), 16, PF_NE | PF_AR, 0),
 	PN_STR(mqtt_ID_NARMON,       MO(narodMon_id),       16, PF_NE, 0),
 };
 static void *api_base_mqtt(uint8_t) { return HP.clMQTT.get_save_addr(); }

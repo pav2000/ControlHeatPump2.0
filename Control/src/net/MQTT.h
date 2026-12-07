@@ -69,7 +69,7 @@ struct type_mqtt                             // настройки MQTT клие
  IPAddress narodMon_serverIP;                 // IP Адрес сервера народного мониторинга
  uint16_t narodMon_port;                      // Адрес порта сервера  народного мониторинга
  char narodMon_login[16];                     // логин сервера народного мониторинга
- char narodMon_password[16];                  // пароль сервера народного мониторинга
+ char reservedNarodMon[16];                  // Резерв на месте бывшего личного кода НародМон. Сохраняет размер и смещения двоичных настроек.
  char narodMon_id[16];                        // Идентификатор клиента на народного мониторинга
 };
 
@@ -81,8 +81,8 @@ char *get_stateMQTT();
 // Все три существуют только при определённом MQTT - под этим же условием
 // стоят и вызовы. Аргумент debug просит вывести отправляемое в журнал.
 boolean sendNarodMon2022(boolean debug);
-MqttResult sendMQTT(boolean debug);
-MqttResult sendThingSpeak(boolean debug);
+MqttResult sendMQTT();
+MqttResult sendThingSpeak();
 
 class clientMQTT                              // Класс клиент MQTT
  {
@@ -92,22 +92,21 @@ class clientMQTT                              // Класс клиент MQTT
     void api_dns_mqtt()   { dnsUpadateMQTT = true; }    // после записи адреса через веб-API: IP надо получить заново
     void api_dns_narmon() { dnsUpadateNARMON = true; }
     uint16_t get_save_size(void) { return sizeof(mqttSettintg); } // Размер структуры сохранения
-    int32_t save(int32_t adr);                  // Записать MQTT в еепром под номерм num
-    int32_t load(int32_t adr);                  // загрузить MQTT num из еепром память
-    int32_t loadFromBuf(int32_t adr,byte *buf); // Считать настройки из буфера на входе адрес с какого, на выходе код ошибки (меньше нуля)
-    uint16_t get_crc16(uint16_t crc);           // Рассчитать контрольную сумму для данных на входе входная сумма на выходе новая
 
     boolean dnsUpdate();                        // Обновление IP адресов MQTT через dns
-    MqttResult sendTopic(boolean NM, boolean link_close, const char *payload = nullptr); // Публикует payload либо рабочий буфер temp
+    MqttResult sendTopic(boolean link_close, const char *payload = nullptr); // Публикует payload либо рабочий буфер temp
     void    recoverNARMON();                    // Реанимация связи с народным мониторингом. МЮТЕКС xWebThreadSemaphore ДОЛЖЕН быть захвачен!
 
     // Учитывает результат одного полного цикла MQTT или ThingSpeak.
     void finishCycle(MqttResult result);
-    // Учитывает отказ НародМон, возвращает число отказов подряд.
-    uint16_t noteNarodMonFailure();
+    // Учитывает отказ отправки TCP-пакета «Народного мониторинга».
+    // Аргументов нет. Обновляет счётчик отказов и при достижении порога включает редкую отправку.
+    void noteNarodMonFailure();
     // Завершает серию отказов НародМон после успешной отправки.
     void noteNarodMonSuccess();
-    void updateState(boolean NM,TYPE_STATE_MQTT state){if(NM) stateNARMON=state;else stateMQTT=state;}  // Установка состояния соединения MQTT
+    // Сбрасывает ступень восстановления связи с «Народным мониторингом».
+    // Аргументов нет. Вызывается после получения ответа по TCP.
+    void resetStateNARMON() { stateNARMON = pMQTT_OK; }
 
     // Возвращает идентификатор MQTT для корня топиков.
     // Аргументов нет, строка принадлежит настройкам клиента.
@@ -132,7 +131,6 @@ class clientMQTT                              // Класс клиент MQTT
     IPAddress get_mqtt_serverIP(){return mqttSettintg.mqtt_serverIP; }           // IP Адрес сервера MQTT
     char*  get_mqtt_server(){return mqttSettintg.mqtt_server; }                  // Адрес сервера MQTT
 
-    uint16_t get_mqtt_port(){return mqttSettintg.mqtt_port;}                     // Адрес порта сервера MQTT
     uint16_t get_ttime(){return mqttSettintg.ttime;}                             // Время отправки
 
     boolean get_NarodMonUse() {return GETBIT(mqttSettintg.flags,fNarodMonUse);}  // Получить флаг отправки на народный мониторинг
@@ -166,7 +164,7 @@ class clientMQTT                              // Класс клиент MQTT
     char *root,*topic, *temp;                                                      // указатели на рабочие буфера
 
  private:
-   boolean connect(boolean NM);                 // Попытаться соеденится с сервером МЮТЕКС уже захвачен!!
+   boolean connect();                 // Попытаться соеденится с сервером МЮТЕКС уже захвачен!!
    boolean closeSockSys(boolean debug);         // Попытаться сбросить системный сокет МЮТЕКС уже захвачен!!
    boolean dnsUpadateMQTT;                      // Флаг необходимости обновления через dns IP адреса для MQTT
    boolean dnsUpadateNARMON;                    // Флаг необходимости обновления через dns IP адреса для NARMON

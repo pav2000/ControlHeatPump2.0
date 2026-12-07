@@ -42,7 +42,6 @@
 // ---- M Q T T ----
 static const char MQTTpublish[]={">> %s "};
 static const char MQTTPublishOK[]={"OK\n"};
-static const char MQTTDebugStr[]={" %s %s,"};  // вывод информации при отладке
 
 // Посылка данных на народный мониторинг без использования MQTT потребовалось в декабре 2022 года.
 /*Передача показаний по протоколам TCP/UDP на narodmon.ru:8283
@@ -296,11 +295,11 @@ boolean sendNarodMon2022(boolean debug)
 		ret = false;
 	} else if(answer_ok) {                           // Показания приняты
 		HP.clMQTT.noteNarodMonSuccess();
-		HP.clMQTT.updateState(true, pMQTT_OK);
+		HP.clMQTT.resetStateNARMON();
 		ret = true;
 	} else {                                         // Ошибка протокола: связь исправна, но данные не приняты.
 		HP.clMQTT.noteNarodMonFailure();
-		HP.clMQTT.updateState(true, pMQTT_OK);       // Реанимировать связь не нужно, она работает
+		HP.clMQTT.resetStateNARMON();       // Реанимировать связь не нужно, она работает
 		ret = true;
 	}
 	SemaphoreGive(xWebThreadSemaphore);
@@ -309,7 +308,6 @@ boolean sendNarodMon2022(boolean debug)
 
 
 // Посылка данных на брокер MQTT
-// debug  true - выводить в консоль информацию о посылаемых данных false - нет вывода
 // ---------------------------------------------------------------------------
 // Что отправлять по MQTT: одна строка таблицы - один топик.
 //
@@ -417,11 +415,6 @@ static const Mqtt_item MqttSetup[] = {
 };
 #define MQTT_ITEMS (sizeof(MqttSetup) / sizeof(MqttSetup[0]))
 
-// Заголовки пачек в отладочном выводе, по одному на группу
-static const char *MqttGroupTitle[MQG_COUNT] = {
-	NULL, "Additional data:", "SDM120 data:", "FC data:", "COP data:"
-};
-
 // Имя топика: литерал из таблицы либо имя самого объекта
 static const char *mqtt_topic_name(const Mqtt_item &it, uint8_t n)
 {
@@ -438,12 +431,13 @@ static const char *mqtt_topic_name(const Mqtt_item &it, uint8_t n)
 }
 
 // Публикует номер и JSON с исходными деталями одной аварии. Возвращает итог отправки обоих топиков.
+// close запрашивает закрытие соединения после последнего топика.
 static MqttResult mqtt_send_error(bool close)
 {
 	const auto event = HP.get_errorInfo();
 	const bool hasDetail = event.code != 0 && event.detail.kind != ErrorDetailKind::None;
 	itoa(event.code, HP.clMQTT.temp, 10);
-	const auto result = HP.clMQTT.sendTopic(false, close && !hasDetail);
+	const auto result = HP.clMQTT.sendTopic(close && !hasDetail);
 	if(result != MqttResult::Ok || !hasDetail) return result;
 
 	// После temp[16] свободен хвост выходного буфера MAIN_WEB_TASK.
@@ -456,7 +450,7 @@ static MqttResult mqtt_send_error(bool close)
 	if(out.over) return MqttResult::Skipped;
 	strcpy(HP.clMQTT.topic, HP.clMQTT.root);
 	strcat(HP.clMQTT.topic, "ERROR_DETAIL");
-	return HP.clMQTT.sendTopic(false, close, payload);
+	return HP.clMQTT.sendTopic(close, payload);
 }
 
 // Состояние значения пункта кладётся в clMQTT.temp
@@ -547,11 +541,12 @@ static boolean mqtt_group_on(uint8_t g)
 	return true;     // MQG_BASE шлётся всегда
 }
 
-// Отправляет включённые группы MQTT, debug включает журнал. Возвращает итог цикла.
-MqttResult sendMQTT(boolean debug)
+// Отправляет включённые в настройках группы MQTT и возвращает итог цикла.
+// Аргументов нет. Использует общие буферы клиента MQTT.
+MqttResult sendMQTT()
 {
 	HP.clMQTT.clearBuf();                                        // очистить рабочие буфера
-	if(debug || DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTpublish, HP.clMQTT.get_mqtt_server());
+	if(DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTpublish, HP.clMQTT.get_mqtt_server());
 	strcpy(HP.clMQTT.root, HP.clMQTT.mqttId());
 	strcat(HP.clMQTT.root, "/");
 
@@ -560,13 +555,9 @@ MqttResult sendMQTT(boolean debug)
 	for(uint8_t i = 0; i < MQTT_ITEMS; i++) {
 		const Mqtt_item &it = MqttSetup[i];
 		if(it.group != group) {
-			if(on && debug) journal.jprintf(cStrEnd);            // конец предыдущей пачки
 			group = it.group;
 			on = mqtt_group_on(group);
-			if(on && MqttGroupTitle[group]) {
-				_delay(100);   // пауза перед следующей пачкой - разгружаем сервер и себя
-				if(debug) journal.jprintf("%s", MqttGroupTitle[group]);
-			}
+			if(on && group != MQG_BASE) _delay(100);   // пауза перед следующей пачкой
 		}
 		if(!on) continue;
 		// Обычный пункт - один датчик; MQS_ALL - перебрать весь массив
@@ -582,14 +573,11 @@ MqttResult sendMQTT(boolean debug)
 				continue;
 			}
 			mqtt_value(it, n);
-			// false - это брокер MQTT, а не НародМон.
-			const auto result = HP.clMQTT.sendTopic(false, mqtt_close_here(i, n));
+			const auto result = HP.clMQTT.sendTopic(mqtt_close_here(i, n));
 			if(result != MqttResult::Ok) return result;
-			if(debug) journal.jprintf((char*)MQTTDebugStr, HP.clMQTT.topic, HP.clMQTT.temp);
 		}
 	}
-	if(on && debug) journal.jprintf(cStrEnd);
-	if(!debug && DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTPublishOK);
+	if(DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTPublishOK);
 	return MqttResult::Ok;
 }
 
@@ -608,9 +596,9 @@ static void thingSpeakTemperatures(char *topic, bool extended)
 	}
 }
 
-// Отправляет данные на ThingSpeak одним пакетом. debug включает вывод отправляемых данных.
-// Возвращает итог публикации.
-MqttResult sendThingSpeak(boolean debug)
+// Отправляет данные на ThingSpeak одним пакетом и возвращает итог публикации.
+// Аргументов нет. Канал и ключ берёт из настроек клиента MQTT.
+MqttResult sendThingSpeak()
 {
 
      HP.clMQTT.clearBuf();   // подготовить рабочие буфера
@@ -678,33 +666,30 @@ MqttResult sendThingSpeak(boolean debug)
           return MqttResult::Skipped;
        }
      // Отправка
-     if(debug || DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTpublish,HP.clMQTT.get_mqtt_server());
+     if(DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTpublish,HP.clMQTT.get_mqtt_server());
      
-     const auto result = HP.clMQTT.sendTopic(false, true);
-     if(result == MqttResult::Ok) {
-         if(debug) journal.jprintf(" %s %s\n", HP.clMQTT.root, HP.clMQTT.topic);
-         else if(DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTPublishOK);
-     }
+     const auto result = HP.clMQTT.sendTopic(true);
+     if(result == MqttResult::Ok && DBG_ON(DBG_WFULL)) journal.jprintf((char*)MQTTPublishOK);
      return result;
 }
   
-// получить  состояние MQTT клиента в виде строки
+// Возвращает строковое описание состояния клиента MQTT.
+// Аргументов нет. Читает состояние из w5200_MQTT.
 char *get_stateMQTT()
 {
     switch (w5200_MQTT.state())
         {
-        case MQTT_CONNECTION_TIMEOUT      : return (char*)"MQTT_CONNECTION_TIMEOUT";       break;
-        case MQTT_CONNECTION_LOST         : return (char*)"MQTT_CONNECTION_LOST";          break;
-        case MQTT_CONNECT_FAILED          : return (char*)"MQTT_CONNECT_FAILED";           break;
-        case MQTT_DISCONNECTED            : return (char*)"MQTT_DISCONNECTED";             break;
-        case MQTT_CONNECTED               : return (char*)"MQTT_CONNECTED";                break;
-        case MQTT_CONNECT_BAD_PROTOCOL    : return (char*)"MQTT_CONNECT_BAD_PROTOCOL";     break;
-        case MQTT_CONNECT_BAD_CLIENT_ID   : return (char*)"MQTT_CONNECT_BAD_CLIENT_ID";    break;
-        case MQTT_CONNECT_UNAVAILABLE     : return (char*)"MQTT_CONNECT_UNAVAILABLE";      break;
-        case MQTT_CONNECT_BAD_NAME_OR_PASS: return (char*)"MQTT_CONNECT_BAD_NAME_OR_PASS"; break;
-        case MQTT_CONNECT_UNAUTHORIZED    : return (char*)"MQTT_CONNECT_UNAUTHORIZED";     break;
-        default                           : return (char*)"MQTT_UNKNOW_ERROR";             break;
+        case MQTT_CONNECTION_TIMEOUT      : return (char*)"MQTT_CONNECTION_TIMEOUT";
+        case MQTT_CONNECTION_LOST         : return (char*)"MQTT_CONNECTION_LOST";
+        case MQTT_CONNECT_FAILED          : return (char*)"MQTT_CONNECT_FAILED";
+        case MQTT_DISCONNECTED            : return (char*)"MQTT_DISCONNECTED";
+        case MQTT_CONNECTED               : return (char*)"MQTT_CONNECTED";
+        case MQTT_CONNECT_BAD_PROTOCOL    : return (char*)"MQTT_CONNECT_BAD_PROTOCOL";
+        case MQTT_CONNECT_BAD_CLIENT_ID   : return (char*)"MQTT_CONNECT_BAD_CLIENT_ID";
+        case MQTT_CONNECT_UNAVAILABLE     : return (char*)"MQTT_CONNECT_UNAVAILABLE";
+        case MQTT_CONNECT_BAD_NAME_OR_PASS: return (char*)"MQTT_CONNECT_BAD_NAME_OR_PASS";
+        case MQTT_CONNECT_UNAUTHORIZED    : return (char*)"MQTT_CONNECT_UNAUTHORIZED";
+        default                           : return (char*)"MQTT_UNKNOW_ERROR";
         }
-return (char*)cError;  
 }
 

@@ -664,7 +664,6 @@ STRCONST(mqtt_ADR_NARMON, "ADR_NARMON");      // Адрес сервера на�
 STRCONST(mqtt_IP_NARMON, "IP_NARMON");        // IP Адрес сервера народного мониторинга
 STRCONST(mqtt_PORT_NARMON, "PORT_NARMON");    // Адрес порта сервера  народного мониторинга
 STRCONST(mqtt_LOGIN_NARMON, "LOGIN_NARMON");  // логин сервера народного мониторинга
-STRCONST(mqtt_PASSWORD_NARMON, "PASSWORD_NARMON");// пароль сервера народного мониторинга
 STRCONST(mqtt_ID_NARMON, "ID_NARMON");        // Идентификатор клиента на MQTT сервере
 
 // Имена параметров реестра счётчика SDM
