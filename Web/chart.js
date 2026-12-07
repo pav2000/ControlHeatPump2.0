@@ -10,21 +10,63 @@
 //   var c = new SvgChart(el, {lanes: [{title: 'Температуры', unit: '°C', h: 190, series: [
 //       {name: 'Подача', color: '#f2762e', y: [...], x: [...], area: true}]}], nav: true});
 //   ряд: type 'line' (по умолчанию) | 'step' | 'bar'; без x - равномерные точки (step, end), поле data = y
+//   дорожка: h - высота поля графика, minSpan - наименьший показываемый размах, min/max - пределы шкалы,
+//   unit - подпись единиц, ref - опорная линия, title - заголовок (14 px над полем)
+//   график: pad {l,r,t,b} - поля (l по умолчанию по ширине подписей), gap - просвет между дорожками (18)
 //   c.draw();   // после смены данных, окна или размера
 //   c.o.range = 180;  c.draw();   // окно "последние 180 минут" (0 - все данные)
 
+// Создаёт график в контейнере el с параметрами opt.
+// При изменении ширины контейнера перерисовывает график.
 function SvgChart(el, opt) {
 	this.el = el;
 	this.o = opt || {};
 	this.win = null;			// окно, выбранное протяжкой: [t0, t1] в миллисекундах
 	var self = this;
-	if(window.addEventListener) window.addEventListener('resize', function() { if(el.clientWidth && el.clientWidth != self.w) self.draw(); });
+	if(window.addEventListener) window.addEventListener('resize', function() {
+		if(el.clientWidth && el.clientWidth != self.w) self.draw();
+	});
 }
 
 // "Красивый" шаг сетки для диапазона [lo, hi] примерно на n делений
 SvgChart.niceStep = function(lo, hi, n) {
-	var raw = (hi - lo) / n, p = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / p;
+	var raw = (hi - lo) / n;
+	if(!(raw > 0) || !isFinite(raw)) return 1;
+	var p = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10)), f = raw / p;
 	return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+};
+// Умножение на "красивый" шаг даёт хвосты вида 0.30000000000000004: подпись печатаем с числом знаков,
+// которого требует шаг сетки (шаг всегда 1, 2 или 5 на 10^k), хвостовые нули убираем, "-0" не печатаем
+SvgChart.fmtNum = function(v, st) {
+	var d = st >= 1 ? 0 : Math.min(6, Math.ceil(-Math.log(st) / Math.LN10 - 1e-9));
+	if(Math.abs(v) < st / 2) v = 0;
+	var s = v.toFixed(d);
+	return d ? s.replace(/\.?0+$/, '') : s;
+};
+// Границы вертикальной шкалы дорожки: данные, а по краям - пределы lane.min/lane.max.
+// Предел ставит край шкалы и отсекает данные за ним (как и раньше), но не растягивает шкалу до себя:
+// частота 49.6…50.6 Гц с min: 0 давала 0…51 Гц - линия прилипала к верхнему краю, а шаг сетки 0.5 Гц -
+// сотню подписей друг на друге. Если предел расширил бы шкалу больше чем вчетверо против данных, он не применяется.
+SvgChart.yRange = function(lo, hi, lane) {
+	var a = lo, b = hi;
+	if(lane.min != null) a = lane.min;
+	if(lane.max != null) b = lane.max;
+	if(b - a <= 0) return [lo, hi];			// пределы перепутаны или данные целиком за ними - остаёмся на данных
+	return (hi - lo > 0 && b - a > (hi - lo) * 4) ? [lo, hi] : [a, b];
+};
+// Шаг сетки по вертикали: самый мелкий "красивый" шаг, при котором подписи ещё влезают по высоте дорожки
+// (не чаще, чем раз в 22 px - подпись 11 px плюс просвет). Перебор идёт от грубого шага к мелкому: k - число
+// делений, с ростом k шаг дробится (niceStep), поэтому берём последний влезающий - иначе на низкой дорожке шаг выходит грубым.
+SvgChart.yGrid = function(lo, hi, hh) {
+	var maxN = Math.max(2, Math.floor((hh || 0) / 22) + 1), out = null, st, a, b, n, k;
+	for(k = 1; k <= 12; k++) {
+		st = SvgChart.niceStep(lo, hi, k);
+		a = Math.floor(lo / st + 1e-9) * st;
+		b = Math.ceil(hi / st - 1e-9) * st;
+		n = Math.round((b - a) / st) + 1;
+		if(!out || n <= maxN) out = {lo: a, hi: b, st: st};   // запасной вариант - самый грубый шаг, дальше - самый мелкий из влезающих
+	}
+	return out;
 };
 SvgChart.pad2 = function(n) { return n < 10 ? '0' + n : '' + n; };
 SvgChart.fmtTime = function(t, full) {
@@ -96,42 +138,65 @@ SvgChart.ticks = function(t0, t1) {
 	return {t: out, day: true};
 };
 
+// Приблизительная ширина подписи в SVG (шрифт 11 px): по ней считается левое поле, чтобы оно было по факту,
+// а не 44 px при подписях вида «0», «0.5», «1»
+SvgChart.textW = function(s) { return String(s == null ? '' : s).length * 6.4; };
+
+// По данным и настройкам графика рассчитывает оси и размеры дорожек.
+// Заменяет содержимое контейнера новым SVG и привязывает обработчики управления.
 SvgChart.prototype.draw = function() {
-	var o = this.o, el = this.el, W = el.clientWidth || 600, self = this;
-	var pad = o.pad || {l: 44, r: 8, t: 20, b: 20}, gap = o.gap || 30;
+	var o = this.o, el = this.el, W = el.clientWidth || 600, self = this, i, j;
+	var pad = o.pad || {}, gap = o.gap == null ? 18 : o.gap, lanes = o.lanes, nh = o.navH || 44;
+	pad = {l: pad.l || 0, r: pad.r == null ? 16 : pad.r, t: pad.t == null ? 10 : pad.t, b: pad.b == null ? 20 : pad.b};
 	this.prep();
 	this.w = W;
 	if(!this.cid) this.cid = 'cp' + (SvgChart.n = (SvgChart.n || 0) + 1);
 	var CP = ' clip-path="url(#' + this.cid + ')"';       // линии рисуются от точки за левым краем окна до точки за правым: за поле графика они выходить не должны
 	if(!(this.d1 > this.d0) || this.points() < 2) { el.innerHTML = '<div class="cht-empty">Нет данных</div>'; return; }
 	var win = this.window(), t0 = win[0], t1 = win[1] > win[0] ? win[1] : win[0] + 1;
-	var x0 = pad.l, x1 = W - pad.r, pw = x1 - x0, h = '', defs = '', y = pad.t;
-	this.x0 = x0; this.x1 = x1; this.t0 = t0; this.t1 = t1; this.laneBox = [];
-	var X = function(t) { return x0 + pw * (t - t0) / (t1 - t0); };
-	o.lanes.forEach(function(lane, li) {
-		var lo = Infinity, hi = -Infinity, hh = lane.h || 120, bars = 0, bi = 0;
-		if(lane.title && !o.noAxis) { h += '<text x="' + x0 + '" y="' + (y + 4) + '" class="lt">' + lane.title + '</text>'; y += 14; }
+
+	// Оси дорожек: границы, шаг и сами подписи (по ним же - ширина левого поля).
+	var AX = [], lw = 0;
+	for(i = 0; i < lanes.length; i++) {
+		var lane = lanes[i], hh = lane.h || 120, lo = Infinity, hi = -Infinity, bars = 0;
 		lane.series.forEach(function(s) {
 			if(s.hidden) return;
 			if(s.type == 'bar') bars++;
 			var a = Math.max(0, SvgChart.lowerBound(s._x, t0) - 1), b = Math.min(s._y.length, SvgChart.lowerBound(s._x, t1) + 1);
-			for(var i = a; i < b; i++) { var v = s._y[i]; if(v != null) { if(v < lo) lo = v; if(v > hi) hi = v; } }
+			for(var n = a; n < b; n++) { var v = s._y[n]; if(v != null) { if(v < lo) lo = v; if(v > hi) hi = v; } }
 			if(s.type == 'bar') { if(lo > 0) lo = 0; if(hi < 0) hi = 0; }
 		});
 		if(lo === Infinity) { lo = 0; hi = 1; }
 		if(lane.ref && isFinite(lane.ref.v)) { if(lane.ref.v < lo) lo = lane.ref.v; if(lane.ref.v > hi) hi = lane.ref.v; }
-		var span = lane.minSpan || 1;
-		if(hi - lo < span) { var m = (hi + lo) / 2; lo = m - span / 2; hi = m + span / 2; }
-		var st = SvgChart.niceStep(lo, hi, 4);
-		lo = Math.floor(lo / st + 1e-9) * st;
-		hi = Math.ceil(hi / st - 1e-9) * st;
-		if(lane.min != null) lo = lane.min;
-		if(lane.max != null) hi = lane.max;
+		var ms = lane.minSpan || 1;
+		if(hi - lo < ms) { var m = (hi + lo) / 2; lo = m - ms / 2; hi = m + ms / 2; }
+		var rg = SvgChart.yRange(lo, hi, lane), gr = SvgChart.yGrid(rg[0], rg[1], hh), nb = Math.round((gr.hi - gr.lo) / gr.st), lab = [];
+		for(j = 0; j <= nb; j++) lab.push(SvgChart.fmtNum(gr.lo + j * gr.st, gr.st));
+		if(!o.noAxis) {
+			if(lane.unit) lw = Math.max(lw, SvgChart.textW(lane.unit));
+			for(j = 0; j < lab.length; j++) lw = Math.max(lw, SvgChart.textW(lab[j]));
+		}
+		AX.push({lo: gr.lo, hi: gr.hi, st: gr.st, n: nb, lab: lab, bars: bars, h: hh});
+	}
+	// Левое поле: заданное в pad как минимум, но не уже, чем нужно подписям и единицам (иначе они срезаются краем блока)
+	var x0 = Math.max(pad.l || 0, o.noAxis ? 4 : Math.max(24, Math.ceil(lw) + 10)), x1 = W - pad.r, pw = x1 - x0;
+	var h = '', defs = '', y = pad.t;
+	this.x0 = x0; this.x1 = x1; this.t0 = t0; this.t1 = t1; this.laneBox = [];
+	var X = function(t) { return x0 + pw * (t - t0) / (t1 - t0); };
+	lanes.forEach(function(lane, li) {
+		var ax = AX[li], hh = ax.h, lo = ax.lo, hi = ax.hi, st = ax.st, nt = ax.n, bars = ax.bars, bi = 0, k;
+		// Строка заголовка (14 px) нужна и дорожке без заголовка, но с единицами: иначе подпись единиц
+		// рисуется над полем и наезжает на нижнюю подпись предыдущей дорожки (обе выровнены по правому краю).
+		if((lane.title || lane.unit) && !o.noAxis) {
+			if(lane.title) h += '<text x="' + x0 + '" y="' + (y + 4) + '" class="lt">' + lane.title + '</text>';
+			if(lane.unit) h += '<text x="' + (x0 - 6) + '" y="' + (y + 4) + '" text-anchor="end" class="u">' + lane.unit + '</text>';
+			y += 14;
+		}
 		var Y = function(v) { return y + hh - hh * (v - lo) / (hi - lo); };
-		if(lane.unit && !o.noAxis) h += '<text x="' + (x0 - 6) + '" y="' + (y - 12) + '" text-anchor="end" class="u">' + lane.unit + '</text>';
-		for(var t = Math.ceil(lo / st - 1e-9) * st; !o.noAxis && t <= hi + st / 1000; t += st) {
+		for(k = 0; !o.noAxis && k <= nt; k++) {		// позиция считается от lo, а не накоплением шага: без накопления ошибки
+			var t = lo + k * st;
 			h += '<line x1="' + x0 + '" x2="' + x1 + '" y1="' + Y(t).toFixed(1) + '" y2="' + Y(t).toFixed(1) + '" class="g"/>' +
-				'<text x="' + (x0 - 6) + '" y="' + (Y(t) + 4).toFixed(1) + '" text-anchor="end">' + (Math.round(t * 100) / 100) + '</text>';
+				'<text x="' + (x0 - 6) + '" y="' + (Y(t) + 4).toFixed(1) + '" text-anchor="end">' + ax.lab[k] + '</text>';
 		}
 		if(lane.ref && isFinite(lane.ref.v)) h += '<line x1="' + x0 + '" x2="' + x1 + '" y1="' + Y(lane.ref.v).toFixed(1) + '" y2="' + Y(lane.ref.v).toFixed(1) + '" stroke="' + lane.ref.color + '" stroke-dasharray="5 4"/><text x="' + (x1 - 4) + '" y="' + (Y(lane.ref.v) - 4).toFixed(1) + '" text-anchor="end" style="fill:' + lane.ref.color + '">' + lane.ref.label + '</text>';
 		lane.series.forEach(function(s, si) {
@@ -164,9 +229,8 @@ SvgChart.prototype.draw = function() {
 	var H = y + pad.b;
 	// навигатор: весь диапазон данных, выбранное окно подсвечено
 	if(o.nav) {
-		var nh = o.navH || 44, ny = H + 16, s0 = this.navSeries();
-		this.navBox = [ny, ny + nh];
-		h += '<text x="' + x0 + '" y="' + (ny - 1) + '" class="lt">Навигатор — весь диапазон данных</text>'; ny += 6;
+		var ny = H + 16, s0 = this.navSeries();
+		h += '<text x="' + x0 + '" y="' + (ny - 1) + '" class="lt">Навигатор — весь диапазон данных</text>'; ny += 5;
 		this.navBox = [ny, ny + nh];
 		if(s0) {
 			var lo2 = Infinity, hi2 = -Infinity;
@@ -180,7 +244,7 @@ SvgChart.prototype.draw = function() {
 		h += '<rect x="' + x0 + '" y="' + ny + '" width="' + pw + '" height="' + nh + '" class="nv"/><rect x="' + sx0.toFixed(1) + '" y="' + ny + '" width="' + Math.max(2, sx1 - sx0).toFixed(1) + '" height="' + nh + '" class="ns"/>' +
 			'<rect x="' + (sx0 - 3).toFixed(1) + '" y="' + ny + '" width="6" height="' + nh + '" class="nh"/><rect x="' + (sx1 - 3).toFixed(1) + '" y="' + ny + '" width="6" height="' + nh + '" class="nh"/>';
 		this.nav = [sx0, sx1];
-		H = ny + nh + 6;
+		H = ny + nh + 4;
 	}
 	this.H = H;
 	var cur = '<line class="cur" y1="' + pad.t + '" y2="' + y + '" style="display:none"/><g class="dots"></g><rect class="zs" y="' + pad.t + '" height="' + (y - pad.t) + '" style="display:none"/>';

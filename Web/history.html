@@ -111,6 +111,8 @@ function loadData() {
 }
 function clearData() { loadSeq++; xs = []; ys = cols.map(function() { return []; }); loadedStep = 0; draw(); put('state', ''); }
 
+// Собирает дорожки из выбранных рядов истории и обновляет график.
+// Обновляет подпись окна просмотра и последние значения в списке рядов.
 function draw() {
 	var lanes = [];
 	ORDER.split('').forEach(function(ax) {
@@ -199,7 +201,7 @@ window.onload = function() {
 		</div>
 		<div id="state" class="gnote" style="margin:0 0 6px"></div>
 		<div id="zhint" class="gnote" style="margin:0 0 6px;color:var(--bad);display:none"></div>
-		<div id="ch" style="min-height:300px"><div class="cht-empty">Загрузка…</div></div>
+		<div id="ch"><div class="cht-empty">Загрузка…</div></div>
 		<div class="gnote">Протяжка мышью по графику — масштаб по времени, двойной щелчок — сброс, окно можно двигать в навигаторе. Масштаб по вертикали у каждой дорожки подбирается сам. Если точек очень много, при отрисовке они прореживаются (сохраняются пики).</div>
 	</section>
 </div>

@@ -1446,7 +1446,7 @@ MODE_COMP  HeatPump::UpdateBoiler()
 }
 
 // Принимает настройки режима и читает наружную температуру.
-// Возвращает цель подачи ПИД с прежними погодными ограничениями, профиль не меняет.
+// Возвращает погодную цель ПИД с общим отступом 1 °C и границами, профиль не меняет.
 int16_t HeatPump::CalcTargetPID(type_settingHP &settings)
 {
     return ClimatePidTarget(settings, GETBIT(settings.flags, fWeather), sTemp[TOUT].get_Temp(),

@@ -241,6 +241,7 @@ table.t tr:last-child td{border:0}
 .gtool input[type=date],.gtool input[type=datetime-local]{border:1px solid var(--line);border-radius:10px;padding:6px 10px;font:inherit;font-weight:700;background:var(--bg)}
 .gtool .btn2{padding:7px 14px}
 .gnote{color:var(--mute);font-size:12px;margin-top:8px}
+.charts #ch,.history #ch,.stats #ch{min-height:240px}
 details.dd{position:relative}
 details.dd summary{list-style:none;cursor:pointer}details.dd summary::-webkit-details-marker{display:none}
 .ddm{position:absolute;right:0;top:calc(100% + 4px);z-index:20;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--sh);padding:6px;min-width:160px}

@@ -41,6 +41,8 @@ function parse(text) {
 	});
 }
 
+// Собирает дорожки из выбранных столбцов суточной статистики и обновляет график.
+// Обновляет подпись окна просмотра и кнопки выбора периода.
 function draw() {
 	var lanes = [];
 	LANES.forEach(function(L) {
@@ -119,7 +121,7 @@ window.onload = function() {
 			<span id="exp"></span>
 		</div>
 		<div id="state" class="gnote" style="margin:0 0 6px"></div>
-		<div id="ch" style="min-height:300px"><div class="cht-empty">Загрузка…</div></div>
+		<div id="ch"><div class="cht-empty">Загрузка…</div></div>
 		<div class="gnote">Энергия и моточасы — столбцами (суточные итоги), температуры и COP — линиями; пунктир — минимум и максимум. Подсказка при наведении показывает день. Протяжка мышью по графику — масштаб по времени, двойной щелчок — сброс.</div>
 	</section>
 </div>

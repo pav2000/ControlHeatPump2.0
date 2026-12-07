@@ -87,10 +87,12 @@ function cardWeather() {
 		{key: 'heat.kwr', t: 'Максимальное изменение', h: '± от уставки', u: '°C', step: 0.1}
 	]);
 }
+// Без аргументов строит карточку погодной цели ПИД с пояснением отступа 1 °C.
+// Возвращает HTML существующих полей, не меняет настройки контроллера.
 function cardCurve() {
-	return wcard('c', 'Кривая подачи ПИД', 'Отопительная кривая для ПИД: цель подачи = цель ПИД + K × (0 − улица). Чем холоднее на улице, тем выше температура теплоносителя; в оттепель ниже, и компрессору выгоднее работать (выше COP). Базовая температура фиксирована: 0 °C. Подача ограничена 7…50 °C и максимальной подачей − 0,5 °C.', 'цель подачи',
+	return wcard('c', 'Кривая подачи ПИД', 'Отопительная кривая для ПИД: цель подачи = цель ПИД + K × (0 − улица). Чем холоднее на улице, тем выше температура теплоносителя; в оттепель ниже, и компрессору выгоднее работать (выше COP). Базовая температура фиксирована: 0 °C. Подача ограничена 7…50 °C и максимальной подачей − 1 °C.', 'цель подачи',
 		'Только для алгоритма ПИД: чем холоднее на улице, тем выше температура теплоносителя. Компрессору выгоднее работать на пониженной подаче.',
-		'подача = цель ПИД + K × (0 − улица), в пределах 7…50 °C и не выше макс. подачи − 0,5', [
+		'подача = цель ПИД + K × (0 − улица), в пределах 7…50 °C и не выше макс. подачи − 1', [
 		{key: 'heat.w', k: 'sw', t: 'Использовать кривую'},
 		{key: 'heat.temp_pid', t: 'Цель ПИД при 0 °C на улице', h: 'подача при нулевой улице', u: '°C', min: 10, max: 50, step: 0.1,
 			n: [4, 'При использовании погодозависимости целевая температура подачи указывается для уличной температуры 0 градусов.']},
@@ -105,7 +107,7 @@ function cardNight(P) {
 		{key: 'heat.adeh', t: 'Конечный час', h: '0…23', u: 'ч', min: 0, max: 23, step: 1}
 	].map(stField).join('') + '<div id="nbar" style="margin-top:12px"></div></div>';
 }
-// Без аргументов строит только утверждённую плитку котла с общими полями настроек.
+// Без аргументов строит плитку котла с общими полями и пояснением порогов S−H/S.
 // Возвращает HTML; значения и независимые режим/паузы загружаются обычным stLoadK.
 function cardElectric() {
 	return '<div class="card c4" id="electric"><h3>Контур отопления · электрокотёл</h3>' +
@@ -114,8 +116,9 @@ function cardElectric() {
 		{key: 'ohp.pump_pause', t: 'Время останова насосов', h: '0…65535 с, 0 — непрерывно', u: 'с', min: 0, max: 65535, step: 1},
 		{key: 'ohp.heat_enabled', k: 'sw', t: 'Использовать электрокотёл', h: 'Общее разрешение нагрева при работе ТН и в его паузах'}
 	].map(stField).join('') + '<div class="sub-h">При отоплении ТН</div>' + [
-		{key: 'ohp.heat_mode', k: 'sel', t: 'Алгоритм', h: 'none — без помощи ТН; резерв — по дому; бивалент — по улице'},
-		{key: 'ohp.temp_rheat', t: '<span id="electric-temp-label">Температура для алгоритма</span>', h: '−30…+30 °C; одно сохранённое значение для обоих алгоритмов', u: '°C', min: -30, max: 30, step: 0.1}
+		{key: 'ohp.heat_mode', k: 'sel', t: 'Алгоритм', h: 'none — без помощи ТН; резерв — по дому; бивалент — по улице',
+			n: [7, 'Резерв: T — температура в доме; бивалент: T — температура улицы. S — значение поля температуры электрокотла. H берётся из настройки «Гистерезис» в карточке «Что поддерживаем» активного профиля отопления; она общая для ТН и котла. Запрос нагрева включается при T < S−H, выключается при T > S. Между порогами и при равенстве им сохраняется прежний запрос. При none температурная помощь ТН отключена.']},
+		{key: 'ohp.temp_rheat', t: '<span id="electric-temp-label">Температура для алгоритма</span>', h: '<span id="electric-temp-hint">Загрузка порога и гистерезиса отопления…</span>', u: '°C', min: -30, max: 30, step: 0.1}
 	].map(stField).join('') + '<div class="sub-h">В паузах отопления ТН</div>' +
 		stField({key: 'ohp.heat_pause', k: 'sw', t: 'Включать вместе с насосом отопления', h: 'Независимо от none / резерва / бивалента; после подготовки и с учётом защит'}) +
 		'<p class="wnote">Подготовка и выбег входят в окно насоса: при штатных 15 / 60 / 60 с времени для нагрева нет. ' +
@@ -123,7 +126,7 @@ function cardElectric() {
 }
 
 // Без аргументов обновляет доступность полей котла по загруженным/редактируемым значениям.
-// Значения не меняет; насосы доступны при любом общем разрешении, none отключает только температуру.
+// Значения не меняет; обновляет пороги S−H/S в подсказке, доступность полей и название датчика.
 function depsElectric() {
 	var enabled = $('k-ohp-heat_enabled'), mode = $('k-ohp-heat_mode');
 	if(!enabled || !mode) return;
@@ -142,6 +145,17 @@ function depsElectric() {
 	for(var i = 0; i < mode.options.length; i++) if(labels[i]) mode.options[i].text = labels[i];
 	$('electric-temp-label').textContent = mode.selectedIndex == 1 ? 'Температура в доме для резерва' :
 		mode.selectedIndex == 2 ? 'Температура улицы для бивалента' : 'Температура для алгоритма';
+	var hint = $('electric-temp-hint'), threshold = $('k-ohp-temp_rheat'), hysteresis = $('k-heat-dtemp');
+	var S = threshold ? parseFloat(threshold.value) : NaN, H = hysteresis ? parseFloat(hysteresis.value) : NaN;
+	if(mode.selectedIndex == 0) {
+		hint.textContent = 'При отоплении ТН котёл не работает. Работа в паузах задаётся отдельным тумблером.';
+	} else if((mode.selectedIndex == 1 || mode.selectedIndex == 2) && isFinite(S) && isFinite(H) && H >= 0) {
+		var sensor = mode.selectedIndex == 1 ? 'в доме' : 'улицы';
+		hint.textContent = 'Включение: температура ' + sensor + ' ниже ' + stNumTxt(S - H) +
+			' °C; выключение — выше ' + stNumTxt(S) + ' °C.';
+	} else {
+		hint.textContent = 'Для расчёта температур включения и выключения нужны порог котла и гистерезис отопления.';
+	}
 }
 
 // Принимает проверенные изменённые поля и callback результата общей панели.
@@ -176,12 +190,17 @@ function heatSendK(els, done) {
 	});
 }
 
+// Принимает режим Heat/Cool и строит существующие поля защит этого режима.
+// Возвращает HTML с подсказками о пределах подачи, обратки и разности температур.
 function cardProtect(P) {
 	var heat = P == 'Heat';
 	return '<div class="card ' + (heat ? 'c4' : 'c6') + '"><h3>Защиты при работе ТН</h3>' + [
-		{key: kk(P, 'TEMP_IN'), t: heat ? 'Максимальная температура подачи' : 'Минимальная температура подачи', h: heat ? '0…70 °C' : '0…30 °C', u: '°C', min: 0, max: heat ? 70 : 30, step: 0.1},
-		{key: kk(P, 'TEMP_OUT'), t: heat ? 'Минимальная температура обратки' : 'Максимальная температура обратки', h: heat ? '−10…70 °C' : '0…35 °C', u: '°C', min: heat ? -10 : 0, max: heat ? 70 : 35, step: 0.1},
-		{key: kk(P, 'D_TEMP'), t: 'Максимальная разность на конденсаторе', h: '0…40 °C', u: '°C', min: 0, max: 40, step: 0.1}
+		{key: kk(P, 'TEMP_IN'), t: heat ? 'Максимальная температура подачи' : 'Минимальная температура подачи', h: heat ? '0…70 °C' : '0…30 °C', u: '°C', min: 0, max: heat ? 70 : 30, step: 0.1,
+			n: heat ? [10, 'При срабатывании: «Гистерезис» — штатное отключение компрессора без ошибки по этому пределу. «ПИД» — аварийный останов ТН с ошибкой −18 «Превышен предел температуры подачи при регулировании». Возможность повторного пуска определяется общей обработкой ошибок и настройками автоповтора.'] : null},
+		{key: kk(P, 'TEMP_OUT'), t: heat ? 'Минимальная температура обратки' : 'Максимальная температура обратки', h: heat ? '−10…70 °C' : '0…35 °C', u: '°C', min: heat ? -10 : 0, max: heat ? 70 : 35, step: 0.1,
+			n: heat ? [12, 'Используется в режиме «Гистерезис»: Если обратка ниже заданного минимума — дополнительный запрос на включение компрессора, если не сработали более приоритетные условия. Ошибка не регистрируется. В режиме «ПИД» и для управления электрокотлом не используется.'] : null},
+		{key: kk(P, 'D_TEMP'), t: 'Максимальная разность на конденсаторе', h: '0…40 °C', u: '°C', min: 0, max: 40, step: 0.1,
+			n: [11, 'При работающем компрессоре: Если разность выше заданного предела — аварийный останов с ошибкой −16. Действует в режимах «Гистерезис» и «ПИД». Возможность повторного пуска определяется общей обработкой ошибок и настройками автоповтора. Значение 0 не отключает защиту.']}
 	].map(stField).join('') + '</div>';
 }
 
@@ -232,13 +251,13 @@ var tout = NaN, feedNow = NaN;
 function fv(n) { var e = $('k-heat-' + n); return e ? parseFloat(e.value) : NaN; }
 function fmt(x, d) { return isNaN(x) ? '–' : x.toFixed(d == null ? 1 : d).replace('.', ','); }
 function sgn(x) { return (x > 0 ? '+' : x < 0 ? '−' : '') + fmt(Math.abs(x)); }
-// Кривая f(t), t = -25...25 (расширяется до текущей улицы); ref - горизонтальная линия {v, text}.
-// У включённой функции показываем текущую точку, а при движении курсора — координаты на кривой.
+// Принимает SVG, кривую f(t), опорную линию ref и признак активности; строит ось улицы −35…+20 °C.
+// Обновляет график и координаты под курсором; текущая точка показывается только внутри диапазона.
 function drawCurve(svgId, f, ref, active) {
 	var svg = $(svgId);
 	if(!svg) return;
 	var W = svg.clientWidth || 380, H = 170, L = 34, R = 8, T = 10, B = 22, pts = [], lo = 1e9, hi = -1e9;
-	var current = active && isFinite(tout), tmin = current ? Math.min(-25, Math.floor(tout)) : -25, tmax = current ? Math.max(25, Math.ceil(tout)) : 25;
+	var tmin = -35, tmax = 20, current = active && isFinite(tout) && tout >= tmin && tout <= tmax;
 	for(var t = tmin; t <= tmax; t++) { var y = f(t); pts.push([t, y]); if(y < lo) lo = y; if(y > hi) hi = y; }
 	if(ref && ref.v != null) { if(ref.v < lo) lo = ref.v; if(ref.v > hi) hi = ref.v; }
 	if(hi - lo < 1) { hi += 0.5; lo -= 0.5; }
@@ -247,7 +266,8 @@ function drawCurve(svgId, f, ref, active) {
 	var X = function(t) { return L + (W - L - R) * (t - tmin) / (tmax - tmin); }, Y = function(y) { return T + (H - T - B) * (1 - (y - lo) / (hi - lo)); };
 	var h = '';
 	for(var k = Math.ceil(lo / st) * st; k <= hi + st / 1000; k += st) h += '<line class="g" x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(k) + '" y2="' + Y(k) + '"/><text x="' + (L - 5) + '" y="' + (Y(k) + 4) + '" text-anchor="end">' + Math.round(k * 100) / 100 + '</text>';
-	for(k = tmin; k <= tmax; k += 10) h += '<text x="' + X(k) + '" y="' + (H - 6) + '" text-anchor="middle">' + k + '°</text>';
+	var xticks = [-35, -20, -10, 0, 10, 20];
+	for(var i = 0; i < xticks.length; i++) { k = xticks[i]; h += '<text x="' + X(k) + '" y="' + (H - 6) + '" text-anchor="middle">' + k + '°</text>'; }
 	if(ref && ref.v != null) h += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(ref.v) + '" y2="' + Y(ref.v) + '" stroke="#d64545" stroke-dasharray="4 3"/><text x="' + (W - R - 4) + '" y="' + (Y(ref.v) - 4) + '" text-anchor="end" style="fill:#d64545">' + ref.text + '</text>';
 	h += '<path d="M' + pts.map(function(p) { return X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1); }).join('L') + '" fill="none" stroke="#0f8b8d" stroke-width="2.4" stroke-linejoin="round"/>';
 	if(current) h += '<line x1="' + X(tout) + '" x2="' + X(tout) + '" y1="' + T + '" y2="' + (H - B) + '" stroke="#9aa5b1" stroke-dasharray="3 3"/><circle cx="' + X(tout) + '" cy="' + Y(f(tout)) + '" r="5" fill="var(--card)" stroke="#0f8b8d" stroke-width="2.5"/>';
@@ -283,6 +303,8 @@ function wstate(key, st, msg, now) {
 	$('w' + key + '-now').innerHTML = now;
 	c.classList.toggle('wdim', st != 'on');
 }
+// Без аргументов читает поля отопления и последние измерения для обеих погодных карточек.
+// Обновляет графики, пояснения и текущие цели; настройки и команды ТН не меняет.
 function weather() {
 	if(!$('wa')) return;
 	// --- поправка цели: цель помещения от улицы ---
@@ -301,7 +323,7 @@ function weather() {
 	// --- кривая подачи ПИД ---
 	var w = $('k-heat-w'), tp = fv('temp_pid'), kw = fv('kw'), lim = fv('temp_in');
 	if($('wc') && w && !isNaN(tp) && !isNaN(kw)) {
-		var cap = isNaN(lim) ? 50 : lim - 0.5;
+		var cap = isNaN(lim) ? 50 : lim - 1;
 		var fc = function(t) { var v = tp + kw * (0 - t); v = Math.min(v, cap); v = Math.max(v, 7); return Math.min(v, 50); };
 		var pidOn = ri == RPID;
 		drawCurve('wg2', fc, isNaN(lim) ? null : {v: Math.min(cap, 50), text: 'предел подачи'}, pidOn && w.checked);

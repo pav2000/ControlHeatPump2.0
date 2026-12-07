@@ -330,14 +330,16 @@ template<class H> int16_t ClimateHouseTarget(const H &s, bool targetReturn, bool
     return target;
 }
 
+constexpr int16_t PID_WEATHER_FEED_MARGIN = 100; // Общий отступ погодной цели ПИД от предела подачи, сотые °C (1 °C).
+
 // Принимает профиль подачи, погодный флаг, улицу и константы конфигурации.
-// Возвращает прежнюю цель ПИД, включая порядок ограничений и усечение до int16_t.
+// Возвращает цель ПИД с общим отступом 1 °C от предела, затем применяет minimum/maximum.
 template<class H> int16_t ClimatePidTarget(const H &s, bool weather, int16_t outdoor,
                                           int16_t base, int16_t minimum, int16_t maximum) {
     int16_t target;
     if(weather) {
         target = s.tempPID + (s.kWeatherPID * (base - outdoor) / 1000);
-        if(target > s.tempInLim - 50) target = s.tempInLim - 50;
+        if(target > s.tempInLim - PID_WEATHER_FEED_MARGIN) target = s.tempInLim - PID_WEATHER_FEED_MARGIN;
         if(target < minimum) target = minimum;
         if(target > maximum) target = maximum;
     } else target = s.tempPID;

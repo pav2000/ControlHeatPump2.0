@@ -69,6 +69,8 @@ function redraw() {
 	clearTimeout(drawT);
 	drawT = setTimeout(draw, 40);
 }
+// Собирает дорожки из выбранных рядов и обновляет график по данным кольцевой памяти.
+// Обновляет подпись окна просмотра и кнопки выбора периода.
 function draw() {
 	var lanes = [], at = 0;
 	LANES.forEach(function(L) {
@@ -146,7 +148,7 @@ window.onload = function() {
 			<span id="exp"></span>
 			<label class="row" style="gap:8px;color:var(--mute);font-size:12px;font-weight:600">Авто, 10 с<input type="checkbox" class="sw sm" onchange="autoToggle(this.checked)"></label>
 		</div>
-		<div id="ch" style="min-height:300px"></div>
+		<div id="ch"></div>
 		<div class="gnote">Шкала времени считается по интервалу точек; подсказка при наведении показывает время и значения всех выбранных рядов. Протяжка мышью по графику — масштаб по времени, двойной щелчок — сброс, окно можно двигать в навигаторе. Масштаб по вертикали у каждой дорожки подбирается сам.</div>
 	</section>
 </div>
