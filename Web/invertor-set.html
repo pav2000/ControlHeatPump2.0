@@ -12,14 +12,100 @@
 // отопление» (ver.caps.cool), аналоговое управление - если прошивка его не поддерживает (ver.caps.fc_analog).
 function f(n, o) { o.key = 'fc.' + n.toLowerCase(); if(o.step == 0.1 && o.dec == null) o.dec = 2; return o; }		// частоты и температуры контроллер отдаёт с сотыми: так их и показываем
 
-// Подтверждает запись параметров и отправляет команду без аргументов.
-// Выводит статус запроса пользователю, возвращаемого значения нет.
+// Последнее состояние доступа с контроллера и признак локального запроса действия.
+var fcServiceState = '', fcServiceRequest = false;
+
+// Обновляет обе кнопки и пояснение по последнему состоянию контроллера.
+// Использует состояние страницы, ничего не запрашивает и не возвращает.
+function showFcService() {
+	var ready = !fcServiceRequest && fcServiceState == 'ready';
+	$('fc-export-button').disabled = fcServiceRequest || (!ready && fcServiceState != 'read_only');
+	$('fc-program-button').disabled = !ready;
+	var messages = {
+		running: 'Остановите ТН, чтобы скачать или записать настройки.',
+		busy: 'Выполняется операция с настройками инвертора.',
+		read_only: 'Для программирования нужен порядок байтов Big Endian (P400 = 00).',
+		na: 'Нет связи с инвертором.',
+		forbidden: 'Для работы с настройками нужен доступ администратора.'
+	};
+	$('fc-service-status').textContent = fcServiceRequest ? messages.busy :
+		ready ? '' : messages[fcServiceState] || 'Проверяем состояние инвертора…';
+}
+
+// Запрашивает состояние доступа к настройкам, пока вкладка видима.
+// Обновляет кнопки и ставит следующий опрос, возвращаемого значения нет.
+function pollFcService() {
+	if(document.hidden) { setTimeout(pollFcService, urlupdate); return; }
+	api.get({k: ['fc.service']}, function(d, e, err) {
+		fcServiceState = err ? 'na' : d['fc.service'] || e['fc.service'] || 'na';
+		showFcService();
+		setTimeout(pollFcService, urlupdate);
+	});
+}
+
+// Превращает считанные строки в CSV. Сохраняет сырые слова даже при известном P400.
+// В raw_value записывает целочисленный код Modbus после учёта P400, без перевода в физические единицы.
+function omronSettingsCsv(rows) {
+	var endian = rows.filter(function(row) { return row[0] == 'P400'; })[0];
+	endian = endian ? endian[2] : null;
+	var lines = ['parameter;register;word_1;word_2;raw_value;error;modbus_status'];
+	rows.forEach(function(row) {
+		var address = ('0000' + row[1].toString(16).toUpperCase()).slice(-4);
+		var first = row[2], second = row[3], value = '';
+		if(first != null) {
+			if(endian === 0) value = second == null ? first : first * 65536 + second;
+			else if(endian === 2) value = second == null ? first : second * 65536 + first;
+			else if(endian === 256) {
+				var swap = function(word) { return (word & 255) * 256 + (word >> 8); };
+				value = second == null ? swap(first) : swap(second) * 65536 + swap(first);
+			}
+		}
+		lines.push([row[0], '0x' + address, first, second, value, row[4] || '', row[4] ? row[5] : ''].join(';'));
+	});
+	return '\uFEFF' + lines.join('\r\n') + '\r\n';
+}
+
+// Запрашивает снимок остановленного Omron и запускает скачивание CSV.
+// На время запроса блокирует обе кнопки, результат показывает на странице.
+function exportFc() {
+	if($('fc-export-button').disabled) return;
+	fcServiceRequest = true;
+	showFcService();
+	api['do']('fc.export', function(rows, e) {
+		fcServiceRequest = false;
+		if(e || !Array.isArray(rows) || rows.length != 72) {
+			fcServiceState = e == 'busy' ? 'running' : 'na';
+			stToast('Выгрузка Omron: ' + (e ? stErrText(e) : 'получен неполный снимок'), true);
+		} else {
+			var file = new Blob([omronSettingsCsv(rows)], {type: 'text/csv;charset=utf-8'});
+			var link = document.createElement('a');
+			var url = URL.createObjectURL(file);
+			link.href = url;
+			link.download = 'Omron-MX2-' + new Date().toISOString().replace(/[:.]/g, '-') + '.csv';
+			document.body.appendChild(link);
+			link.click();
+			document.body.removeChild(link);
+			setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+			var errors = rows.filter(function(row) { return row[4] !== 0; }).length;
+			stToast(errors ? 'CSV скачан. Не прочитано параметров: ' + errors : 'Настройки Omron скачаны.', !!errors);
+		}
+		showFcService();
+	}, undefined, 30000);
+}
+
+// Подтверждает запись параметров и ставит команду в очередь.
+// Выводит статус приёма запроса, возвращаемого значения нет.
 function programFc() {
+	if($('fc-program-button').disabled) return;
 	if(!confirm('Записать в инвертор параметры для работы с контроллером? Только при выключенном ТН; операция занимает около 10 секунд. После неё нужна автонастройка (H001 = 1).')) return;
-	stToast('Ожидайте 10 сек…');
+	fcServiceRequest = true;
+	showFcService();
 	api['do']('fc.program', function(v, e) {
-		if(e) stToast('Программирование инвертора: ' + (e == 'busy' ? 'тепловой насос должен быть выключен' : e == 'na' ? 'инвертор отсутствует' : stErrText(e)), true);
+		fcServiceRequest = false;
+		fcServiceState = !e || e == 'busy' ? 'busy' : 'na';
+		if(e) stToast('Программирование инвертора: ' + (e == 'busy' ? 'ТН, инвертор или очередь команд заняты' : e == 'na' ? 'нет связи с инвертором' : stErrText(e)), true);
 		else stToast('Программирование инвертора: команда отправлена, подробности в журнале.');
+		showFcService();
 	}, undefined, 15000);
 }
 
@@ -71,6 +157,10 @@ window.onload = function() {
 		if(!caps.cool) document.body.classList.add('onlyheat');
 		$('analog').hidden = !caps.fc_analog;
 		$('fc-program').hidden = !caps.fc_program;
+		if(caps.fc_program) {
+			if(v.role == 'admin') pollFcService();
+			else { fcServiceState = 'forbidden'; showFcService(); }
+		}
 		api.get({k: ['fc.name']}, function(D) {
 			var n = D['fc.name'], what = [];
 			if(!caps.cool) what.push('охлаждение');
@@ -89,9 +179,13 @@ window.onload = function() {
 	<section class="card c4"><h3>Стартовые частоты</h3><div id="c2"></div><h3 style="margin-top:18px">Минимальные частоты</h3><div id="c2b"></div><h3 style="margin-top:18px">Максимальные частоты</h3><div id="c2c"></div></section>
 	<section class="card c4"><h3>Ограничение ПИД</h3><div id="c3"></div>
 		<div id="fc-program" hidden>
-			<h3 style="margin-top:18px">Программирование инвертора</h3>
+			<h3 style="margin-top:18px">Настройки Omron MX2</h3>
 			<div class="warnbox">Только при выключенном ТН. Операция занимает около 10 секунд, подробности — в журнале. После неё нужна автонастройка (H001 = 1). Параметры связи по умолчанию: C071…C078 (C071 = 5, C072 = 1, C074 = 0, C075 = 1, C076 = 2, C077 = 0, C078 = 0).</div>
-			<div class="act" style="margin-top:10px"><button class="btn2 bad" onclick="programFc()">Запрограммировать Omron MX2<span class="hint" data-tip="Установка регистров (программирование) Omron MX2 под требования НК, после программирования надо сделать автонастройку (H001=1). При программировании считается, что установлены параметры связи по умолчанию (С071=5, С072=1, С074=0, С075=1, С076=2, С077=0, С078=0).">i</span></button></div>
+			<div class="act" style="margin-top:10px">
+				<button class="btn2" id="fc-export-button" onclick="exportFc()" disabled>Скачать настройки Omron (CSV)</button>
+				<button class="btn2 bad" id="fc-program-button" onclick="programFc()" disabled>Запрограммировать Omron MX2<span class="hint" data-tip="Установка регистров (программирование) Omron MX2 под требования НК, после программирования надо сделать автонастройку (H001=1). При программировании считается, что установлены параметры связи по умолчанию (С071=5, С072=1, С074=0, С075=1, С076=2, С077=0, С078=0).">i</span></button>
+			</div>
+			<div id="fc-service-status" role="status">Проверяем состояние инвертора…</div>
 		</div>
 		<div class="act" style="margin-top:10px"><a class="btn2" id="mx2doc" href="OmronMX2.pdf" download="OmronMX2.pdf" onclick="return shDownload(this, 'application/pdf')">Описание настройки Omron MX2</a></div></section>
 	<section class="card c12" id="analog" hidden><h3>Аналоговое управление</h3><div id="c4"></div></section>

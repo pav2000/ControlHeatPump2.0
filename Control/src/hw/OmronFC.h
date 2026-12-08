@@ -65,6 +65,7 @@ STRCONST(nameOmron,  "Omron MX2"); //  Имя, марка инвертора
 #define MX2_STATE         0x0003       // (2 байта) Состояние ПЧ
 #define MX2_TARGET_FR     0x0001       // (4 байта) Источник (задание) задания частоты (0,01 [Гц])
 
+#define MX2_P400          0x16F1       // Порядок байтов и слов данных Modbus
 #define MX2_CURRENT_FR    0x1001       // (4 байта) Контроль выходной частоты (0,01 [Гц])
 #define MX2_AMPERAGE      0x1003       // (2 байта) Контроль выходного тока (0,01 [A])
 #define MX2_VOLTAGE       0x1011       // (2 байта) Контроль выходного  напряжения 0,1 [В]
@@ -163,10 +164,24 @@ union union_errorFC        // Перевод ошибки Омрона
 
 #define ERR_LINK_FC 0xFF  	    // Состояние инертора - нет связи.
 
+#if !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+// Результат проверки доступа к настройкам реального Omron.
+enum class OmronSettingsAccess : uint8_t {
+  Ready,       // ТН и привод остановлены.
+  Running,     // ТН включён или привод не подтвердил остановку.
+  ReadOnly,    // Привод остановлен, но формат слов годится только для выгрузки.
+  Unavailable  // Привод отсутствует, заблокирован или не ответил.
+};
+#endif
+
 class devOmronMX2   // Класс частотный преобразователь Omron MX2
 {
 public:
   int8_t initFC();                                 // Инициализация Инвертора
+#if !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+  bool settingsHeatPumpStopped() const;            // ТН выключен, команда хода снята
+  OmronSettingsAccess checkSettingsAccess();       // Подтверждение фактического останова по Modbus
+#endif
   int8_t progFC();                                 // Программирование инвертора под конкретный компрессор
   
   inline boolean get_present(){return GETBIT(flags,fFC);} // Наличие ПЧ в текущей конфигурации

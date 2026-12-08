@@ -118,6 +118,52 @@ void HeatPump::sendCommand(TYPE_COMMAND c)
 	if(Tasks.xHandleUpdateCommand != NULL) xTaskNotifyGive(Tasks.xHandleUpdateCommand);
 }
 
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+// Проверяет выгрузку и очередь команд в одном снимке под запретом прерываний.
+// Возвращает true, пока одна из операций обслуживания Omron занята.
+bool HeatPump::omronServiceBusy()
+{
+	const uint32_t pm = irqSave();
+	bool busy = omronExportActive || command == pPROG_FC;
+	for(uint8_t i = 0; i < cmdq.count && !busy; ++i)
+		busy = cmdq.cmd[CommandQueue_Index(&cmdq, i)] == pPROG_FC;
+	irqRestore(pm);
+	return busy;
+}
+
+// Резервирует выгрузку при свободном обслуживании Omron.
+// Возвращает true при захвате разрешения, которое освобождает вызывающий.
+bool HeatPump::beginOmronExport()
+{
+	const uint32_t pm = irqSave();
+	const bool available = !omronServiceBusy();
+	if(available) omronExportActive = true;
+	irqRestore(pm);
+	return available;
+}
+
+// Снимает признак выгрузки после завершения чтения или ошибки.
+// Очередь команд и настройки инвертора при этом не меняет.
+void HeatPump::endOmronExport()
+{
+	const uint32_t pm = irqSave();
+	omronExportActive = false;
+	irqRestore(pm);
+}
+
+// Ставит команду программирования только при свободном обслуживании Omron.
+// Возвращает true, если команда поставлена, и пробуждает обработчик команд.
+bool HeatPump::queueOmronProgram()
+{
+	const uint32_t pm = irqSave();
+	const bool queued = !omronServiceBusy() &&
+	                    CommandQueue_Push(&cmdq, command, pPROG_FC, 0) == CQ_QUEUED;
+	irqRestore(pm);
+	if(queued && Tasks.xHandleUpdateCommand != NULL) xTaskNotifyGive(Tasks.xHandleUpdateCommand);
+	return queued;
+}
+#endif
+
 // В очереди есть STOP/REPEAT
 boolean HeatPump::is_next_command_stop()
 {
@@ -203,10 +249,11 @@ int8_t HeatPump::runCommand()
 			deferredStart.Arm(xTaskGetTickCount(), Option.delayStartRes * configTICK_RATE_HZ);
 			journal.event(Journal::Stamp::Time, "CMD", "RESTART", "Перезапуск ТН через %u с", (unsigned)Option.delayStartRes);
 			break;
-		case pPROG_FC:                                             // Программировать инвертор первоначальными данными (настройка инвертора)
-		    #ifndef FC_VACON  // Omron , если в Vacon будет определен метод progFC этот дефайн убрать
-            dFC.progFC();
-            #endif
+		case pPROG_FC:
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+			if(dFC.checkSettingsAccess() == OmronSettingsAccess::Ready) dFC.progFC();
+			else journal.jprintf("OMRON: programming rejected, drive is not stopped or unavailable\n");
+#endif
 			break;
 		case pSAVE:                                                      // Сохранить настройки
 			_delay(2000);              				      		 // задержка что бы вывести сообщение в консоль и на веб морду

@@ -339,6 +339,12 @@ class HeatPump
     void endEEVService();
     bool waitEEVService(bool starting = false);
 #endif
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+    bool omronServiceBusy();              // Выгрузка или команда программирования в очереди либо выполняется
+    bool beginOmronExport();              // Захват разрешения на выгрузку настроек
+    void endOmronExport();                // Освобождение разрешения на выгрузку
+    bool queueOmronProgram();             // Постановка команды программирования без дубликатов
+#endif
     void     sendCommand(TYPE_COMMAND c);   // Послать команду на управление ТН
     inline TYPE_COMMAND isCommand()  {return command;}  // Получить текущую команду выполняемую ТН
     int8_t   runCommand();               // Выполнить команду по управлению ТН
@@ -692,6 +698,9 @@ class HeatPump
     volatile TYPE_COMMAND command;        // Текущая команда управления ТН (pEMPTY - ничего не выполняется)
 #ifdef EEV_DEF
     volatile bool eevServiceIssuing;
+#endif
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+    bool omronExportActive = false;      // Признак выгрузки под тем же запретом прерываний, что и очередь
 #endif
     CommandQueue cmdq;                    // Очередь команд, см. CommandQueue.h; все обращения под запретом прерываний
     type_status Status;                   // Описание состояния ТН

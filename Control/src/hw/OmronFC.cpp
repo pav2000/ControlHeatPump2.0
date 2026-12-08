@@ -208,6 +208,34 @@ int8_t devOmronMX2::progReg32(uint16_t adrReg, char* nameReg, uint32_t valReg)
 }
 #endif // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ	
 
+#if !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+// Читает текущее состояние ТН и команду хода, не опрашивая шину.
+// Возвращает true только при полностью выключенном ТН и снятой команде хода.
+bool devOmronMX2::settingsHeatPumpStopped() const
+{
+	return HP.get_State() == pOFF_HP && HP.get_modWork() == pOFF && !HP.is_compressor_on();
+}
+
+// Проверяет допуск к настройкам и читает статус привода напрямую по Modbus.
+// Возвращает причину отказа или подтверждение остановки без изменения состояния драйвера.
+OmronSettingsAccess devOmronMX2::checkSettingsAccess()
+{
+	if(!settingsHeatPumpStopped()) return OmronSettingsAccess::Running;
+	if(!get_present() || get_blockFC()) return OmronSettingsAccess::Unavailable;
+	uint16_t driveState;
+	if(!Modbus.readHoldingRegisters16(FC_MODBUS_ADR, MX2_STATE - 1, &driveState).Succeeded())
+		return OmronSettingsAccess::Unavailable;
+	// Little-endian меняет местами байты даже у 16-битного статуса.
+	if((driveState != 2 && driveState != 0x0200) || !settingsHeatPumpStopped())
+		return OmronSettingsAccess::Running;
+	uint16_t endian;
+	if(!Modbus.readHoldingRegisters16(FC_MODBUS_ADR, MX2_P400 - 1, &endian).Succeeded())
+		return OmronSettingsAccess::Unavailable;
+	if(!settingsHeatPumpStopped()) return OmronSettingsAccess::Running;
+	return endian == 0 ? OmronSettingsAccess::Ready : OmronSettingsAccess::ReadOnly;
+}
+#endif
+
 // Программирование инвертора под конкретный компрессор
 int8_t devOmronMX2::progFC() 
 {

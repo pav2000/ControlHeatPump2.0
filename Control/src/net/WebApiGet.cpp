@@ -30,6 +30,7 @@
 #include "../core/HeatPump.h"     // HeatPump, HP, устройства и датчики
 #include "WebShared.h"    // Socket[], Watchdog_StatWeb, get_Counts
 #include "Network.h"      // initW5200, sendBufferRTOS, socketInfo, nameWiznet
+#include "../core/Rtos.h"         // Watchdog_AliveHere при чтении настроек Omron
 #include "../core/Protections.h"
 #include "../log/Statistics.h"   // Stats, имена файлов статистики
 #include "../hw/Clock.h"        // get_NTP_result: итог последней синхронизации времени
@@ -970,9 +971,33 @@ static const ApiParam apiFcTab[] = {
 	FCK(fc_ReturnOilPerDivHz, 0, MK_INT, 1, 0, 32767),
 	FCK(fc_ReturnOilEEV, 0, MK_INT, 1, -32768, 32767),
 #endif
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+	{ "service", 0, 0, 0, 0, 1, PT_CALL, PF_RO | PF_AR, MK_TEXT, 0, 0 },
+#endif
 };
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+// Проверяет доступность обслуживающих действий Omron для веб-страницы.
+// Возвращает стабильный ключ состояния: занято, ТН включён, нет связи или готово.
+static const char *apiOmronServiceState()
+{
+	if(HP.omronServiceBusy()) return "busy";
+	switch(HP.dFC.checkSettingsAccess()) {
+	case OmronSettingsAccess::Ready: return "ready";
+	case OmronSettingsAccess::ReadOnly: return "read_only";
+	case OmronSettingsAccess::Running: return "running";
+	case OmronSettingsAccess::Unavailable: return "na";
+	}
+	return "na";
+}
+#endif
+
+// Читает поле инвертора по hook и записывает JSON-значение в o.
+// Возвращает статус API. Индекс устройства не используется.
 static int api_get_fc(uint8_t hook, uint8_t, ApiOut *o)
 {
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+	if(hook == 0) { api_put_str(o, apiOmronServiceState()); return AE_OK; }
+#endif
 	if(hook < 1 || hook > sizeof(apiFcTab) / sizeof(apiFcTab[0])) return AE_FAIL;
 	const ApiParam *p = &apiFcTab[hook - 1];
 	// Старые геттеры Omron и Vacon используют разные единицы; API выдаёт ватты.
@@ -1223,13 +1248,110 @@ static int apiAct_sdm_link(ApiOut *o, const char *)
 static int apiAct_eev_zero(ApiOut *o, const char *) { if(!HP.beginEEVService()) return AE_BUSY; int r = HP.dEEV.set_zero(); HP.endEEVService(); if(r != OK) return AE_FAIL; api_put_int(o, r); return AE_OK; }   // закрыть ЭРВ с запасом, ответ - код ошибки (0 - успех)
 #endif
 #if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
-// Ставит в очередь программирование Omron по Modbus при выключенном ТН.
+// Параметр Omron MX2 по таблице I570, приложение B-4.
+struct OmronExportRegister {
+	char name[5];       // Код параметра для сверки с руководством.
+	uint16_t address;   // Номер регистра Omron, до вычитания единицы.
+	uint8_t words;      // Ширина значения в 16-битных словах.
+};
+
+// Свойства привода и параметры, необходимые для сравнения рабочего и заводского профилей.
+static const OmronExportRegister omronExportRegisters[] = {
+	// Режим и обмен
+	{"d060", 0x1057, 1}, {"b171", 0x13AE, 1}, {"P200", 0x16C8, 1},
+	{"P400", MX2_P400, 1},
+	// Электродвигатель
+	{"H001", 0x1501, 1}, {"H102", 0x1571, 1}, {"H103", 0x1572, 1},
+	{"H104", 0x1573, 1}, {"H105", 0x1574, 1}, {"H106", 0x1575, 1},
+	{"H107", 0x1576, 1}, {"H108", 0x1577, 1}, {"H109", 0x1578, 1},
+	{"H110", 0x1579, 2}, {"H111", 0x157B, 1}, {"H112", 0x157C, 1},
+	{"H113", 0x157D, 1}, {"H116", 0x1581, 1}, {"H117", 0x1582, 1},
+	{"H118", 0x1583, 1}, {"H119", 0x1584, 1}, {"H121", 0x1586, 1},
+	{"H122", 0x1587, 1}, {"H123", 0x1588, 1},
+	// Частоты, разгон и останов
+	{"A001", 0x1201, 1}, {"A002", 0x1202, 1}, {"A003", 0x1203, 1},
+	{"A004", 0x1204, 1}, {"A061", 0x124F, 2}, {"A062", 0x1251, 2},
+	{"A082", 0x126A, 1}, {"F002", 0x1103, 2}, {"F003", 0x1105, 2},
+	{"b082", 0x1355, 1}, {"b091", 0x135E, 1}, {"A063", 0x1253, 2},
+	{"A064", 0x1255, 1}, {"A065", 0x1256, 2}, {"A066", 0x1258, 1},
+	{"A067", 0x1259, 2}, {"A068", 0x125B, 1}, {"A069", 0x125C, 2},
+	{"A070", 0x125E, 1},
+	// Ограничение тока и перегрузки
+	{"b012", 0x130D, 1}, {"b013", 0x130E, 1}, {"b021", 0x1316, 1},
+	{"b022", 0x1317, 1}, {"b023", 0x1318, 1}, {"b083", 0x1356, 1},
+	// Клеммы и выход аварии
+	{"C001", 0x1401, 1}, {"C002", 0x1402, 1}, {"C003", 0x1403, 1},
+	{"C004", 0x1404, 1}, {"C005", 0x1405, 1}, {"C006", 0x1406, 1},
+	{"C007", 0x1407, 1}, {"C011", 0x140B, 1}, {"C012", 0x140C, 1},
+	{"C013", 0x140D, 1}, {"C014", 0x140E, 1}, {"C015", 0x140F, 1},
+	{"C016", 0x1410, 1}, {"C017", 0x1411, 1}, {"C026", 0x141A, 1},
+	{"C036", 0x1424, 1},
+	// RS-485
+	{"C071", 0x144B, 1}, {"C072", 0x144C, 1}, {"C074", 0x144E, 1},
+	{"C075", 0x144F, 1}, {"C076", 0x1450, 1}, {"C077", 0x1451, 1},
+	{"C078", 0x1452, 1},
+};
+static_assert(sizeof(omronExportRegisters) / sizeof(omronExportRegisters[0]) == 72, "Omron export profile");
+
+// Проверяет фактическую остановку привода и возвращает ошибку для действия API.
+// writing включает проверку поддерживаемого формата записи. Параметры привода не изменяет.
+static int apiOmronSettingsAccess(bool writing)
+{
+	switch(HP.dFC.checkSettingsAccess()) {
+	case OmronSettingsAccess::Ready: return AE_OK;
+	case OmronSettingsAccess::ReadOnly: return writing ? AE_NA : AE_OK;
+	case OmronSettingsAccess::Running: return AE_BUSY;
+	case OmronSettingsAccess::Unavailable: return AE_NA;
+	}
+	return AE_FAIL;
+}
+
+// Читает таблицу параметров Omron в o, аргумент действия не используется.
+// Возвращает статус снимка. Отказ чтения отдельного регистра сохраняет как код Modbus.
+static int apiAct_fc_export(ApiOut *o, const char *)
+{
+	if(!HP.beginOmronExport()) return AE_BUSY;
+	int status = apiOmronSettingsAccess(false);
+	if(status == AE_OK) {
+		uint8_t lost = 0;
+		char delimiter = '[';
+		for(const auto &reg : omronExportRegisters) {
+			if(!HP.dFC.settingsHeatPumpStopped() || HP.isCommand() != pEMPTY) { status = AE_BUSY; break; }
+			uint16_t data[2];
+			const auto result = Modbus.readHoldingRegistersNN(FC_MODBUS_ADR, reg.address - 1, reg.words, data);
+			Watchdog_AliveHere();
+			if(result.kind == ModbusKind::Transport || result.kind == ModbusKind::Unavailable ||
+			   result.kind == ModbusKind::Busy) {
+				if(++lost == 3) { status = AE_FAIL; break; }
+			} else lost = 0;
+			api_putc(o, delimiter);
+			delimiter = ',';
+			api_putc(o, '[');
+			api_put_str(o, reg.name);
+			api_putc(o, ','); api_put_int(o, reg.address);
+			api_putc(o, ',');
+			if(result.Succeeded()) api_put_int(o, data[0]); else api_put(o, "null");
+			api_putc(o, ',');
+			if(result.Succeeded() && reg.words == 2) api_put_int(o, data[1]); else api_put(o, "null");
+			api_putc(o, ','); api_put_int(o, result.Number());
+			api_putc(o, ','); api_put_int(o, result.raw);
+			api_putc(o, ']');
+		}
+		if(status == AE_OK) status = apiOmronSettingsAccess(false);
+		api_putc(o, ']');
+	}
+	HP.endOmronExport();
+	return status;
+}
+
+// Ставит в очередь программирование остановленного Omron по Modbus.
 // Аргумент команды не используется. Пишет подтверждение в o и возвращает статус API.
 static int apiAct_fc_program(ApiOut *o, const char *)
 {
-	if(!HP.dFC.get_present()) return AE_NA;
-	if(HP.get_modWork() != pOFF) return AE_BUSY;                // только на выключенном ТН
-	HP.sendCommand(pPROG_FC);
+	if(HP.omronServiceBusy()) return AE_BUSY;
+	const int status = apiOmronSettingsAccess(true);
+	if(status != AE_OK) return status;
+	if(!HP.queueOmronProgram()) return AE_BUSY;
 	api_put(o, "\"ok\"");
 	return AE_OK;
 }
@@ -1509,6 +1631,7 @@ static const ApiAction apiActions[] = {
 #endif
 #if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
 	{ "fc.program",     0, apiAct_fc_program },
+	{ "fc.export",      0, apiAct_fc_export },
 #endif
 	{ "reset.fc_errors", 0, apiAct_reset_fc_errors },
 	{ "reset.fc",       0, apiAct_reset_fc },
