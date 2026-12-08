@@ -123,15 +123,14 @@ function recVals(isHyb) {
 	var f = Math.max(0.1, maxSteps / 480);
 	// Ki = 0: выход ПИД прибавляется к текущей частоте (скоростная форма), поэтому пропорциональная часть уже
 	// интегрирует, а интегральная даёт двойное интегрирование и раскачивает контур. Для гибрида Kc = 2.7, Ti = 70 с.
-	// Δ (p2d) — зона вокруг цели: у ПИД 0.2 K (узкая, чтобы точнее держать перегрев),
-	// у гибрида 1.0 K, как уставка его собственной зоны; алгоритм гибрида значение пока не использует.
-	return isHyb ? {'eev.kc': Math.min(10, +(2.7 * f).toFixed(2)), 'eev.ti': 70, 'eev.kff': 1, 'eev.ffmax': Math.min(200, Math.round(40 * f)), 'eev.ohmin': 1, 'eev.p2d': 1}
+	// Для ПИД рекомендуем узкую зону Δ 0.2 K, чтобы точнее держать перегрев.
+	return isHyb ? {'eev.kc': Math.min(10, +(2.7 * f).toFixed(2)), 'eev.ti': 70, 'eev.kff': 1, 'eev.ffmax': Math.min(200, Math.round(40 * f)), 'eev.ohmin': 1}
 		: {'eev.kp': 1.3, 'eev.ki': 0, 'eev.kd': 0, 'eev.p2d': 0.2};
 }
 function recText() {
 	var p = recVals(false), h = recVals(true);
 	put('rec-pid', '<b>Рекомендуемые:</b> Kp ' + stNumTxt(p['eev.kp']) + ' · Ki ' + stNumTxt(p['eev.ki']) + ' · Kd ' + stNumTxt(p['eev.kd']) + ' · Δ ' + stNumTxt(p['eev.p2d']));
-	put('rec-hyb', '<b>Рекомендуемые:</b> Kc ' + stNumTxt(h['eev.kc']) + ' · Ti ' + h['eev.ti'] + ' · kff ' + stNumTxt(h['eev.kff']) + ' · предел ' + h['eev.ffmax'] + ' · защита ' + stNumTxt(h['eev.ohmin']) + ' · Δ ' + stNumTxt(h['eev.p2d']));
+	put('rec-hyb', '<b>Рекомендуемые:</b> Kc ' + stNumTxt(h['eev.kc']) + ' · Ti ' + h['eev.ti'] + ' · kff ' + stNumTxt(h['eev.kff']) + ' · предел ' + h['eev.ffmax'] + ' · защита ' + stNumTxt(h['eev.ohmin']));
 }
 function recApply(isHyb) {
 	var v = recVals(isHyb);

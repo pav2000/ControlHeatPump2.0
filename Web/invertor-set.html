@@ -12,6 +12,8 @@
 // отопление» (ver.caps.cool), аналоговое управление - если прошивка его не поддерживает (ver.caps.fc_analog).
 function f(n, o) { o.key = 'fc.' + n.toLowerCase(); if(o.step == 0.1 && o.dec == null) o.dec = 2; return o; }		// частоты и температуры контроллер отдаёт с сотыми: так их и показываем
 
+// Подтверждает запись параметров и отправляет команду без аргументов.
+// Выводит статус запроса пользователю, возвращаемого значения нет.
 function programFc() {
 	if(!confirm('Записать в инвертор параметры для работы с контроллером? Только при выключенном ТН; операция занимает около 10 секунд. После неё нужна автонастройка (H001 = 1).')) return;
 	stToast('Ожидайте 10 сек…');
@@ -68,6 +70,7 @@ window.onload = function() {
 		var caps = (v && v.caps) || {};
 		if(!caps.cool) document.body.classList.add('onlyheat');
 		$('analog').hidden = !caps.fc_analog;
+		$('fc-program').hidden = !caps.fc_program;
 		api.get({k: ['fc.name']}, function(D) {
 			var n = D['fc.name'], what = [];
 			if(!caps.cool) what.push('охлаждение');
@@ -85,10 +88,12 @@ window.onload = function() {
 	<section class="card c4"><h3>Опрос и цикл</h3><div id="c1"></div><h3 style="margin-top:18px">Граничные температуры</h3><div id="c1b"></div></section>
 	<section class="card c4"><h3>Стартовые частоты</h3><div id="c2"></div><h3 style="margin-top:18px">Минимальные частоты</h3><div id="c2b"></div><h3 style="margin-top:18px">Максимальные частоты</h3><div id="c2c"></div></section>
 	<section class="card c4"><h3>Ограничение ПИД</h3><div id="c3"></div>
-		<h3 style="margin-top:18px">Программирование инвертора</h3>
-		<div class="warnbox">Только при выключенном ТН. Операция занимает около 10 секунд, подробности — в журнале. После неё нужна автонастройка (H001 = 1). Параметры связи по умолчанию: C071…C078 (C071 = 5, C072 = 1, C074 = 0, C075 = 1, C076 = 2, C077 = 0, C078 = 0).</div>
-		<div class="act" style="margin-top:10px"><button class="btn2 bad" onclick="programFc()">Запрограммировать Omron MX2<span class="hint" data-tip="Установка регистров (программирование) Omron MX2 под требования НК, после программирования надо сделать автонастройку (H001=1). При программировании считается, что установлены параметры связи по умолчанию (С071=5, С072=1, С074=0, С075=1, С076=2, С077=0, С078=0).">i</span></button>
-			<a class="btn2" id="mx2doc" href="OmronMX2.pdf" download="OmronMX2.pdf" onclick="return shDownload(this, 'application/pdf')">Описание настройки Omron MX2</a></div></section>
+		<div id="fc-program" hidden>
+			<h3 style="margin-top:18px">Программирование инвертора</h3>
+			<div class="warnbox">Только при выключенном ТН. Операция занимает около 10 секунд, подробности — в журнале. После неё нужна автонастройка (H001 = 1). Параметры связи по умолчанию: C071…C078 (C071 = 5, C072 = 1, C074 = 0, C075 = 1, C076 = 2, C077 = 0, C078 = 0).</div>
+			<div class="act" style="margin-top:10px"><button class="btn2 bad" onclick="programFc()">Запрограммировать Omron MX2<span class="hint" data-tip="Установка регистров (программирование) Omron MX2 под требования НК, после программирования надо сделать автонастройку (H001=1). При программировании считается, что установлены параметры связи по умолчанию (С071=5, С072=1, С074=0, С075=1, С076=2, С077=0, С078=0).">i</span></button></div>
+		</div>
+		<div class="act" style="margin-top:10px"><a class="btn2" id="mx2doc" href="OmronMX2.pdf" download="OmronMX2.pdf" onclick="return shDownload(this, 'application/pdf')">Описание настройки Omron MX2</a></div></section>
 	<section class="card c12" id="analog" hidden><h3>Аналоговое управление</h3><div id="c4"></div></section>
 </div>
 </div>

@@ -28,12 +28,11 @@ enum class HeatingMode : uint8_t {
     Reserve, // Запрос по температуре дома.
     Bivalent // Запрос по наружной температуре.
 };
-// Независимые операции нового API и совместимого старого списка.
+// Независимые операции API электрокотла.
 enum class HeatingSetting : uint8_t {
     Enabled, // Общее разрешение обеих ветвей.
     Mode, // Только алгоритм температурной помощи.
     Pause, // Только разрешение штатных пауз.
-    Legacy // Старый список: 0 общий OFF, 1/2 режим и общий ON.
 };
 constexpr uint8_t SETTINGS_VER_HEAT_CONTROL = 152; // Первый формат с независимыми none/паузой.
 constexpr uint16_t HEATING_ENABLED = 1U; // Существующий бит 0 Option.flags.
@@ -48,13 +47,13 @@ inline HeatingMode HeatingModeFor(uint16_t flags, uint16_t flags2) {
            flags & HEATING_BIVALENT ? HeatingMode::Bivalent : HeatingMode::Reserve;
 }
 // Принимает флаги и операцию API с уже целочисленным значением.
-// Возвращает успех; ошибочное значение не меняет ни одного бита, пауза от старого списка не меняется.
+// Возвращает успех; ошибочное значение не меняет ни одного бита.
 inline bool HeatingSettingsSet(uint16_t &flags, uint16_t &flags2, HeatingSetting setting, int value) {
-    const bool mode = setting == HeatingSetting::Mode || setting == HeatingSetting::Legacy;
+    const bool mode = setting == HeatingSetting::Mode;
     if(value < 0 || value > (mode ? 2 : 1)) return false;
-    if(setting == HeatingSetting::Enabled || setting == HeatingSetting::Legacy) {
+    if(setting == HeatingSetting::Enabled) {
         if(value) flags |= HEATING_ENABLED; else flags &= ~HEATING_ENABLED;
-        if(setting == HeatingSetting::Enabled || !value) return true;
+        return true;
     }
     if(setting == HeatingSetting::Pause) {
         if(value) flags2 |= HEATING_PAUSE; else flags2 &= ~HEATING_PAUSE;

@@ -130,7 +130,7 @@ bool eevhyb_cfg_needs_defaults(uint8_t savedVer)
  * Проверено сверкой размеров методов.
  */
 #include "Hardware.h"     // devEEV, stepperEEV
-#include "../core/HeatPump.h"     // HP, PressToTemp, updatePID, UpdatePIDbyTime
+#include "../core/HeatPump.h"     // HP, PressToTemp, updatePID
 #include "../core/OverheatCalc.h" // чистый расчёт перегрева, см. заголовок
 #include "../net/ParamRegistry.h"
 
@@ -701,8 +701,33 @@ void devEEV::get_ruleEEVtext(char *strReturn)
 static_assert(sizeof(RULE_EEV) == 1, "правило ЭРВ хранится одним байтом");
 #define EO(f) offsetof(type_settingsEEV, f)
 #define ES(nm, fl, kind, sc, hk, lo, hi) { nm, 0, (float)(lo), (float)(hi), 0, sc, PT_CALL, fl, kind, hk, 0 }
-enum { E_POS = 1, E_POSP, E_POSPP, E_OH, E_ERR, E_MIN, E_MAX, E_TIME, E_KP, E_KI, E_KD, E_FREON, E_NAME, E_NOTE, E_REMARK, E_PINS,
-       E_CTDELTA, E_MANUAL, E_PSP, E_SP, E_PHT, E_SPEED, E_RULE, E_POM, E_HYB };
+// Идентификаторы обработчиков чтения, записи и побочных действий API ЭРВ.
+enum {
+	E_POS = 1, // Положение в шагах.
+	E_POSP,    // Положение в процентах.
+	E_POSPP,   // Текстовое представление положения.
+	E_OH,      // Текущий перегрев.
+	E_ERR,     // Последняя ошибка.
+	E_MIN,     // Нижняя граница хода.
+	E_MAX,     // Верхняя граница хода.
+	E_TIME,    // Период расчёта.
+	E_KP,      // Пропорциональный коэффициент.
+	E_KI,      // Интегральный коэффициент.
+	E_KD,      // Дифференциальный коэффициент.
+	E_FREON,   // Тип хладагента.
+	E_NAME,    // Имя устройства.
+	E_NOTE,    // Описание устройства.
+	E_REMARK,  // Пояснение к режиму управления.
+	E_PINS,    // Выводы подключения ЭРВ.
+	E_CTDELTA, // Расчётная дельта для коррекции перегрева.
+	E_MANUAL,  // Положение в ручном режиме.
+	E_PSP,     // Пусковая позиция.
+	E_SP,      // Стартовая позиция.
+	E_PHT,     // Стартовая позиция при высокой температуре подачи.
+	E_SPEED,   // Скорость шагового двигателя.
+	E_RULE,    // Формула перегрева или режим управления.
+	E_HYB      // Выбор между ПИД и гибридом.
+};
 static const char *const apiLabRuleEEV[] = { "TEVAOUT-T[PEVA]",
 #ifdef TCOMPIN
 	"TCOMPIN-T[PEVA]",
@@ -725,7 +750,7 @@ static const ApiParam apiEevTab[] = {
 	ES(eev_ERROR,  PF_RO, MK_INT, 1,   E_ERR,   0, 0),
 	ES(eev_MIN,    0,     MK_INT, 1,   E_MIN,   0, 255),              // меньше максимума
 	ES(eev_MAX,    PF_OFF, MK_INT, 1,   E_MAX,   0, 8192),             // не меньше минимума; смена перенастраивает драйвер
-	ES(eev_TIME,   0,     MK_INT, 1,   E_TIME,  1, 1000),             // с; смена пересчитывает коэффициенты ПИД
+	ES(eev_TIME,   0,     MK_INT, 1,   E_TIME,  1, 1000),             // период расчёта, с
 	PN_I16(eev_TARGET,       0.01f, 50, 100, EO(tOverheat), 0),
 	ES(eev_KP,     0,     MK_NUM, 1000, E_KP,   0, 32),   // в структуре хранятся отрицательными тысячными
 	ES(eev_KI,     0,     MK_NUM, 1000, E_KI,   0, 32),
@@ -777,7 +802,6 @@ static const ApiParam apiEevTab[] = {
 	PN_BIT(eev_HOLD_MOTOR,   EO(flags), fHoldMotor,      PT_B16, 0, 0, 0, 0),
 	PN_BIT(eev_PRESENT,      EO(flags), fPresent,        PT_B16, 0, 0, PF_RO, 0),
 	PN_BIT(eev_SEEK_ZERO,    EO(flags), fOneSeekZero,    PT_B16, 0, 0, 0, 0),
-	PN_BIT(eev_PID_P_ON_M,   EO(flags), fPID_PropOnMeasure, PT_B16, 0, E_POM, 0, 0),
 	PN_BIT(eev_fEEVStartPosByTemp, EO(flags), fEEV_StartPosByTemp, PT_B16, 0, 0, 0, 0),
 };
 // Возвращает адрес структуры настроек ЭРВ для полей реестра.
@@ -850,13 +874,7 @@ static int api_set_eev(uint8_t hook, uint8_t, const char *val)
 		if(!eev_bounds_valid(d->minSteps, xx, EEV_CLOSE_STEP)) return AE_RANGE;
 		if(xx != d->maxSteps) { if(!HP.beginEEVService()) return AE_BUSY; d->maxSteps = xx; HP.dEEV.InitStepper(); HP.endEEVService(); }
 		return AE_OK; }
-	case E_TIME: {
-		uint16_t t = x;
-		if(d->pid_time != t) {
-			UpdatePIDbyTime(t, d->pid_time, d->pid);
-			d->pid_time = t;
-		}
-		return AE_OK; }
+	case E_TIME: d->pid_time = x; return AE_OK;
 	case E_KP: d->pid.Kp = -rd(x, 1000); return AE_OK;
 	case E_KI: d->pid.Ki = -rd(x, 1000); return AE_OK;
 	case E_KD: d->pid.Kd = -rd(x, 1000); return AE_OK;
@@ -874,14 +892,14 @@ static int api_set_eev(uint8_t hook, uint8_t, const char *val)
 	}
 	return AE_FAIL;
 }
-// Побочные эффекты записи обычных полей - те же, что были в ветках прежнего set_paramEEV
-// Применяет побочное действие для сохранённой настройки с hook.
-// Результата нет; настройки уже записаны ядром реестра.
+// Принимает идентификатор записанной настройки ЭРВ.
+// Обновляет скорость шагового двигателя или сбрасывает регулятор при смене режима.
+// Возвращаемого значения нет.
 static void api_after_eev(uint8_t hook)
 {
 	switch(hook) {
 	case E_SPEED: HP.dEEV.stepperEEV.setSpeed(api_eev()->speedEEV); break;
-	case E_RULE: case E_POM: HP.dEEV.resetPID(); break;
+	case E_RULE: HP.dEEV.resetPID(); break;
 	case E_HYB:
 		HP.dEEV.resetPID();
 		journal.event(Journal::Stamp::Time, "EEV", "ALGORITHM", "Выбран алгоритм %s",

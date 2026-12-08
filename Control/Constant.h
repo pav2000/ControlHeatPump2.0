@@ -74,7 +74,6 @@
 #define UART_SPEED		115200		// Скорость отладочного порта
 #endif
 #define SerialDbg	Serial                      // Отладочный порт
-#define FAST_LIB                            // использование допиленной библиотеки Ethernet Обычно используется
 constexpr int8_t TIME_ZONE_MIN = -12;       // Минимальное смещение местного времени от UTC, часы.
 constexpr int8_t TIME_ZONE_MAX = 14;        // Максимальное смещение местного времени от UTC, часы.
 #define NTP_SERVER        "time.nist.gov"   // NTP сервер для синхронизации времени по ДЕФОЛТУ (готовимся к отключению буржуинского инета - "ntp2.stratum2.ru")
@@ -91,7 +90,6 @@ constexpr int8_t TIME_ZONE_MAX = 14;        // Максимальное смещ
 #define INDEX_MOB_FILE    INDEX_FILE         // стартовый файл по умолчанию для мобильной морды
 #define MOB_PATH          "/mob/"            // Путь к мобильной морде
 STRCONST(HEADER_BIN,  "HP-SAVE-DATA");   // Заголовок (начало) файла при сохранении настроек. Необходим для поиска данных в буфере данных при восстановлении из файла
-#define MAX_LEN_PM        250               // максимальная длина строкового параметра в запросе (расписание бойлера 175 байт) кодирование описания профиля 40 букв одна буква 6 байт (двойное кодирование)
 // Детализация истории на SD вокруг пуска и останова компрессора (опция "Детализация ВКЛ/ВЫКЛ компрессора")
 #ifndef HISTORY_DETAIL_PERIOD
 #define HISTORY_DETAIL_PERIOD	10		// Период записей в окне детализации, секунды
@@ -187,7 +185,6 @@ const uint16_t  defaultPort=80;
 #define FC_LINK_TIME_RUN   (20*1000)     // Мсек без ответа инвертора, когда он в работе
 #define FC_LINK_TIME_IDLE  (60*1000)     // Мсек без ответа инвертора, когда он остановлен
 #define FC_DELAY_READ      5             // мсек Время между последовательными запросами
-#define FC_WRITE_READ      10            // мсек Время между последовательной записью
 
 // Глобальные переменные счетчика SDMxxx на Modbus
 // настройки связи со счетчиком по умолчанию (из коробки см инструкцию) требуется для его программирования для работы
@@ -337,7 +334,6 @@ const uint16_t  defaultPort=80;
 	#define JOURNAL_LEN 			((I2C_JOURNAL_EEPROM_NEXT-I2C_JOURNAL_START)/W5200_MAX_LEN*W5200_MAX_LEN)// Размер журнала - округление на целое число страниц W5200_MAX_LEN
 	#define I2C_JOURNAL_HEAD   		(0x01)                                                                  // Признак головы журнала
 	#define I2C_JOURNAL_TAIL   		(0x02)                                                                  // Признак хвоста журнала
-	#define I2C_JOURNAL_FORMAT 		(0xff)                                                                  // Символ которым заполняется журнал при форматировании
 	#define I2C_JOURNAL_READY  		(0x55aa)                                                                // Признак создания журнала - если его нет по адресу I2C_JOURNAL_START-2 то надо форматировать журнал (первичная инициализация)
 // Тип записи сохранения, 16bit
 #define SAVE_TYPE_END			0
@@ -349,7 +345,6 @@ const uint16_t  defaultPort=80;
 #define SAVE_TYPE_dEEV			-6
 #define SAVE_TYPE_dSDM			-7
 #define SAVE_TYPE_clMQTT		-8
-#define SAVE_TYPE_PwrCorr		-9
 #define SAVE_TYPE_LIMIT			-100
 
 // ---- НОВЫЙ формат сохранения, версия 150 ----
@@ -410,22 +405,16 @@ const uint16_t  defaultPort=80;
 
 #define EEV_START_POS_LOW_TEMP	1000		// Нижняя граница температура для установки позиции при старте, в стотых
 #define EEV_START_POS_HIGH_TEMP	4500		// Верхняя граница температура для установки позиции при старте, в стотых
-#define EEV_STAT_ARRAY_SIZE		4
 #ifndef EEV_SET_ZERO_OVERRIDE
 #define EEV_SET_ZERO_OVERRIDE	40			// Добавка к полному закрытию при установке нуля, шаги
 #endif
 
 // ---- EVI ----
-#define EVI_TEMP_CON      4000           // Температура конденсатора для включения EVI
-#define EVI_TEMP_EVA      300            // Температура испарителя для включения EVI
 
 // ---- ОБЩИЕ НАСТРОЙКИ ----
 #define TEMP_WEATHER      0              // Температура при которой устанавливается целевая температура подачи для отопления (погодозависимость)
 #define MIN_WEATHER       (7*100)        // Минимальная температура подачи при погодозависимости
 #define MAX_WEATHER       (50*100)       // Максимальная температура подачи при погодозависимости
-#define HYSTERESIS_RBOILER				30	// Гистерезис работы дополнительного тена ГВС догрева (вычитается из целевой) в сотых градуса
-#define HYSTERESIS_BoilerTogetherHeatSt	500	// Гистерезис совместного нагрева бойлера с отоплением в сотых градуса
-#define HYSTERESIS_BoilerTogetherHeatEn	200	// Гистерезис совместного нагрева бойлера с отоплением в сотых градуса
 #define HYSTERESIS_BoilerAddHeat      	300	// Гистерезис нагрева бойлера до температуры догрева, в сотых градуса
 #define SALMONELLA_DAY    3              // День когда включается алгоритм обеззараживания воды (Понедельник 1 воскресенье 7)
 #define SALMONELLA_HOUR   1              // Час когда включается алгоритм обеззараживания воды (должно быть 0 минут)
@@ -438,7 +427,6 @@ const uint16_t  defaultPort=80;
 #define BOILER_TEMP_COMP_RESET  500      // На сколько температура нагнетания (TCOMP) меньше максимальной при нагреве ГВС, при которой происходит сброс тепла в систему отопления
 #endif
 #define WEB0_OTHER_JOB_PERIOD   10*1000  // Периодичность других функций внутри задачи WEB0, мс
-#define HTTP_REQUEST_ERR_REPEAT 120      // Повтор информирования при ошибке через n секунд
 // ---- SENSOR TEMP ----
 #ifndef T_NUMSAMLES
 #define T_NUMSAMLES       1              // Число значений для усреднения показаний температуры
@@ -494,7 +482,6 @@ const uint16_t  defaultPort=80;
 #define K_VCC_POWER       338.2          // Коэффициент пересчета ацп в вольты для контроля питания (учет опоры) (UT71E результататы ЗИП 284.02 ТН 338.2)
 #define HEAT_CAPACITY     4174           // теплоемкость жидкости в конутре по дефолту при 30 градусах [Cp, Дж/(кг·град)]
 
-#define HTTP_REQ_BUFFER_SIZE 256
 
 // ---- WEB ----
 STRCONST(WEB_HEADER_OK_CT, 			"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: ");
@@ -509,48 +496,6 @@ STRCONST(HEADER_FILE_CSS, "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nConnecti
 STRCONST(HEADER_ANSWER, "HTTP/1.1 200 OK\r\nContent-Type: text/ajax\r\nAccess-Control-Allow-Origin: *\r\n\r\n");    // начало ответа на запрос
 // Ответ /api: "HTTP/1.1 " + статус + HEADER_API_TAIL + длина + "\r\n\r\n" + тело JSON. Content-Length обязателен: по нему браузер отличает целый ответ от оборванного.
 STRCONST(HEADER_API_TAIL, "\r\nContent-Type: application/json; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ");
-
-// ---- Константы регистров контроллера питания SOPC SAM3x ----
-// Регистр SMMR
-// Уровень контроля питания ядра
-#define   SUPC_SMMR_SMTH_1_9V (0x0u << 0) 
-#define   SUPC_SMMR_SMTH_2_0V (0x1u << 0) 
-#define   SUPC_SMMR_SMTH_2_1V (0x2u << 0) 
-#define   SUPC_SMMR_SMTH_2_2V (0x3u << 0) 
-#define   SUPC_SMMR_SMTH_2_3V (0x4u << 0) 
-#define   SUPC_SMMR_SMTH_2_4V (0x5u << 0) 
-#define   SUPC_SMMR_SMTH_2_5V (0x6u << 0) 
-#define   SUPC_SMMR_SMTH_2_6V (0x7u << 0) 
-#define   SUPC_SMMR_SMTH_2_7V (0x8u << 0) 
-#define   SUPC_SMMR_SMTH_2_8V (0x9u << 0) 
-#define   SUPC_SMMR_SMTH_2_9V (0xAu << 0) 
-#define   SUPC_SMMR_SMTH_3_0V (0xBu << 0) 
-#define   SUPC_SMMR_SMTH_3_1V (0xCu << 0) 
-#define   SUPC_SMMR_SMTH_3_2V (0xDu << 0) 
-#define   SUPC_SMMR_SMTH_3_3V (0xEu << 0) 
-#define   SUPC_SMMR_SMTH_3_4V (0xFu << 0) 
-// Время контроля питания
-#define   SUPC_SMMR_SMSMPL_SMD (0x0u << 8)       // запрещено
-#define   SUPC_SMMR_SMSMPL_CSM (0x1u << 8)       // непрерывно
-#define   SUPC_SMMR_SMSMPL_32SLCK (0x2u << 8) 
-#define   SUPC_SMMR_SMSMPL_256SLCK (0x3u << 8) 
-#define   SUPC_SMMR_SMSMPL_2048SLCK (0x4u << 8) 
-#define   SUPC_SMMR_SMRSTEN (0x1u << 12) /**< \brief (SUPC_SMMR) Supply Monitor Reset Enable */
-#define   SUPC_SMMR_SMRSTEN_NOT_ENABLE (0x0u << 12) /**< \brief (SUPC_SMMR) the core reset signal "vddcore_nreset" is not affected when a supply monitor detection occurs. */
-#define   SUPC_SMMR_SMRSTEN_ENABLE (0x1u << 12) /**< \brief (SUPC_SMMR) the core reset signal, vddcore_nreset is asserted when a supply monitor detection occurs. */
-#define   SUPC_SMMR_SMIEN (0x1u << 13) /**< \brief (SUPC_SMMR) Supply Monitor Interrupt Enable */
-#define   SUPC_SMMR_SMIEN_NOT_ENABLE (0x0u << 13) /**< \brief (SUPC_SMMR) the SUPC interrupt signal is not affected when a supply monitor detection occurs. */
-#define   SUPC_SMMR_SMIEN_ENABLE (0x1u << 13) /**< \brief (SUPC_SMMR) the SUPC interrupt signal is asserted when a supply monitor detection occurs. */
-// Регистр MR
-#define SUPC_MR_KEY_Pos 24
-#define SUPC_MR_KEY_Msk (0xffu << SUPC_MR_KEY_Pos) // Ключ для записи!!!
-#define SUPC_MR_KEY(value) ((SUPC_MR_KEY_Msk & ((value) << SUPC_MR_KEY_Pos)))
-#define SUPC_MR_BODRSTEN (0x1u << 12) /**< \brief (SUPC_MR) Brownout Detector Reset Enable */
-#define SUPC_MR_BODRSTEN_NOT_ENABLE (0x0u << 12) /**< \brief (SUPC_MR) the core reset signal "vddcore_nreset" is not affected when a brownout detection occurs. */
-#define SUPC_MR_BODRSTEN_ENABLE (0x1u << 12) /**< \brief (SUPC_MR) the core reset signal, vddcore_nreset is asserted when a brownout detection occurs. */
-#define SUPC_MR_BODDIS (0x1u << 13)     // Вот это /**< \brief (SUPC_MR) Brownout Detector Disable */
-#define SUPC_MR_BODDIS_ENABLE (0x0u << 13) /**< \brief (SUPC_MR) the core brownout detector is enabled. */
-#define SUPC_MR_BODDIS_DISABLE (0x1u << 13) /**< \brief (SUPC_MR) the core brownout detector is disabled. */
 
 // FORMAT_DATE_STR определён в DateTime.cpp - используется только там.
 
@@ -627,7 +572,6 @@ STRCONST(eev_SEEK_ZERO, "ZERO");         // Флаг однократного п
 STRCONST(eev_CLOSE, "CLOSE");            // Флаг закрытие ЭРВ при выключении компрессора
 STRCONST(eev_LIGHT_START, "LST");        // флаг Облегчение старта компрессора   приоткрытие ЭРВ в момент пуска компрессора
 STRCONST(eev_START, "START");            // флаг Всегда начинать работу ЭРВ со стратовой позици
-STRCONST(eev_PID_P_ON_M, "POM");         // флаг ПИД пропорционально измерению
 STRCONST(eev_fEEVStartPosByTemp, "SPT"); // флаг fEEVStartPosByTemp
 STRCONST(eev_PosAtHighTemp, "PHT"); // PosAtHighTemp
 STRCONST(eev_HYB, "HYB");               // флаг алгоритма «Гибрид» (иначе ПИД)
@@ -740,7 +684,6 @@ STRCONST(boil_BOIL_TEMP, "TEMP");             // Целевая температ
 STRCONST(boil_ADD_HEATING, "ADDH");           // флаг ДОГРЕВА ГВС ТЭНом
 STRCONST(boil_fAddHeatingForce, "AHF");       // флаг Включать догрев, если компрессор не нагрел бойлер до температуры догрева
 STRCONST(boil_TEMP_RBOILER, "TEMPR");         // температура включения догрева бойлера
-STRCONST(boil_TOGETHER_HEAT, "TGHEAT");       // флаг Греть совместно с отоплением, если ТН работает на отопление
 STRCONST(boil_fBoilerPID, "PID");             // флаг ПИД вкл/выкл
 STRCONST(boil_dAddHeat, "dAH");   // Гистерезис нагрева бойлера до температуры догрева, в сотых градуса
 STRCONST(boil_HeatUrgently, "URG"); // флаг Срочно нужно ГВС
@@ -793,7 +736,6 @@ STRCONST(fc_ANALOG, "AN");                     // Флаг аналоговог�
 STRCONST(fc_DAC, "DAC");                       // Получение текущего значения ЦАП
 STRCONST(fc_LEVEL0, "L0");                     // Уровень частоты 0 в отсчетах ЦАП
 STRCONST(fc_LEVEL100, "L100");                 // Уровень частоты 100% в  отсчетах ЦАП
-STRCONST(fc_LEVELOFF, "LOFF");                 // Историческое поле Omron, не участвует в расчёте ЦАП
 STRCONST(fc_BLOCK, "BLOCK");                   // флаг глобальная ошибка инвертора - работа инвертора запрещена блокировку можно сбросить установив в 0
 STRCONST(fc_ERROR, "ERROR");                   // Получить код ошибки
 STRCONST(fc_UPTIME, "UPTIME");                 // Время обновления алгоритма пид регулятора (мсек) Основной цикл управления
@@ -824,7 +766,6 @@ STRCONST(fc_ReturnOilPerDivHz, "ROPH");        // Частота при кото
 STRCONST(fc_ReturnOilEEV, "ROE");              // Шаги ЭРВ при котором возвращается масло
 
 // Имена параметров опций ТН (ключи реестра группы ohp)
-STRCONST(option_ADD_HEAT, "HEAT_list");                  // использование дополнительного нагревателя (значения 1 и 0)
 STRCONST(option_HEAT_ENABLED, "heat_enabled"); // Общее разрешение котла.
 STRCONST(option_HEAT_MODE, "heat_mode"); // Независимый алгоритм при отоплении ТН.
 STRCONST(option_HEAT_PAUSE, "heat_pause"); // Независимое разрешение штатных пауз.
@@ -848,7 +789,6 @@ STRCONST(option_DELAY_START_RES, "DLSR");    // Задержка включен�
 STRCONST(option_DELAY_REPEAD_START, "DLRS"); // Задержка перед повторным включениме ТН при ошибке (попытки пуска) секунды
 STRCONST(option_DELAY_DEFROST_ON, "DLDON"); // ДЛЯ ВОЗДУШНОГО ТН Задержка после срабатывания датчика перед включением разморозки (секунды)
 STRCONST(option_DELAY_DEFROST_OFF, "DLDOFF"); // ДЛЯ ВОЗДУШНОГО ТН Задержка перед выключением разморозки (секунды)
-STRCONST(option_DELAY_R4WAY, "DLTRV");           // Задержка между переключением 4-х ходового клапана и включением компрессора, для выравнивания давлений (сек). Если включены эти опции (переключение тепло-холод)
 STRCONST(option_DELAY_BOILER_SW, "DLBSW");    // Пауза (сек) после переключение ГВС - выравниваем температуру в контуре отопления/ГВС что бы сразу защиты не сработали
 STRCONST(option_DELAY_BOILER_OFF, "DLBOFF");  // Время (сек) на сколько блокируются защиты при переходе с ГВС на отопление и охлаждение слишком горяче после ГВС
 STRCONST(option_WebOnSPIFlash, "WSPIF");             // флаг, что веб морда лежит на SPI Flash, иначе на SD карте

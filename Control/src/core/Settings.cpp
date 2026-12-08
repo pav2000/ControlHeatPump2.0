@@ -760,7 +760,7 @@ void HeatPump::resetSettingHP()
 	Option.delayRepeadStart = DEF_DELAY_REPEAD_START;
 	Option.delayDefrostOn = DEF_DELAY_DEFROST_ON;
 	Option.delayDefrostOff = DEF_DELAY_DEFROST_OFF;
-	Option.delayR4WAY = DEF_DELAY_R4WAY;
+	Option.reservedDelayR4WAY = 120; // Прежнее начальное значение для двоичного формата.
 	Option.delayBoilerSW = DEF_DELAY_BOILER_SW;
 	Option.delayBoilerOff = DEF_DELAY_BOILER_OFF;
 	Option.numProf = Prof.get_idProfile(); //  Профиль не загружен по дефолту 0 профиль
@@ -797,8 +797,7 @@ void HeatPump::resetSettingHP()
 // ---------------------------------------------------------------------------
 // Идентификаторы побочных действий опций; значения прежних hook сохранены.
 enum {
-    O_ADDHEAT = 1, // Совместимый старый список котла.
-    O_TCHART, // Период графиков.
+    O_TCHART = 2, // Период графиков.
     O_CWCO, // Графики при работающем компрессоре.
     O_NXT, // Включение дисплея.
     O_NXTW, // Работа дисплея вместе с ТН.
@@ -817,7 +816,6 @@ static const char *const apiLabAddHeat[] = { "none", "reserve", "bivalent", 0 };
 
 // Параметры опций: типы, диапазоны, права и hook для адресных побочных действий.
 static const ApiParam apiOhpTab[] = {
-	{ option_ADD_HEAT, apiLabAddHeat, 0, 2, 0, 1, PT_CALL, 0, MK_INT, O_ADDHEAT, 0 },   // совместимый список: none сохраняет общий запрет
     { option_HEAT_ENABLED, 0, 0, 1, 0, 1, PT_CALL, 0, MK_BOOL, O_HEATEN, 0 },
     { option_HEAT_MODE, apiLabAddHeat, 0, 2, 0, 1, PT_CALL, 0, MK_INT, O_HEATMODE, 0 },
     { option_HEAT_PAUSE, 0, 0, 1, 0, 1, PT_CALL, 0, MK_BOOL, O_HEATPAUSE, 0 },
@@ -849,7 +847,6 @@ static const ApiParam apiOhpTab[] = {
 	PN_U16(option_DELAY_DEFROST_ON,  0, 600, 1, OO(delayDefrostOn), 0),
 	PN_U16(option_DELAY_DEFROST_OFF, 0, 600, 1, OO(delayDefrostOff), 0),
 #endif
-	PN_U16(option_DELAY_R4WAY,   0, 600,   1,   OO(delayR4WAY),   0),
 	PN_U16(option_DELAY_BOILER_SW,  0, 1200, 1, OO(delayBoilerSW), 0),
 	PN_U16(option_DELAY_BOILER_OFF, 0, 1200, 1, OO(delayBoilerOff), 0),
 	PN_BIT(option_fBackupPower, OO(flags), fBackupPower,        PT_B16, 0, O_BP, PF_UW, 0),  // тумблер на главной доступен роли user
@@ -867,7 +864,6 @@ static void *api_base_ohp(uint8_t) { return &HP.Option; }
 static int api_get_ohp(uint8_t hook, uint8_t, ApiOut *o)
 {
 	switch(hook) {
-	case O_ADDHEAT: api_put_int(o, !(HP.Option.flags & HEATING_ENABLED) ? 0 : (int)HeatingModeFor(HP.Option.flags, HP.Option.flags2)); break;
     case O_HEATEN: api_put(o, HP.Option.flags & HEATING_ENABLED ? "true" : "false"); break;
     case O_HEATMODE: api_put_int(o, (int)HeatingModeFor(HP.Option.flags, HP.Option.flags2)); break;
     case O_HEATPAUSE: api_put(o, HP.Option.flags2 & HEATING_PAUSE ? "true" : "false"); break;
@@ -888,7 +884,7 @@ static bool api_bool(const char *v, int *out)
 	return false;
 }
 
-// Принимает вид настройки котла и строку старого/нового API.
+// Принимает вид настройки котла и строковое значение из API.
 // Возвращает код API; сначала проверяет значение, затем меняет биты и адресно пересчитывает выход.
 static int api_heat_set(HeatingSetting setting, const char *value)
 {
@@ -916,7 +912,6 @@ static int api_set_ohp(uint8_t hook, uint8_t, const char *val)
     case O_HEATEN: return api_heat_set(HeatingSetting::Enabled, val);
     case O_HEATMODE: return api_heat_set(HeatingSetting::Mode, val);
     case O_HEATPAUSE: return api_heat_set(HeatingSetting::Pause, val);
-    case O_ADDHEAT: return api_heat_set(HeatingSetting::Legacy, val);
 	case O_TCHART:
 		x = my_atof(val);
 		if(x == ATOF_ERROR) return AE_BAD_VALUE;

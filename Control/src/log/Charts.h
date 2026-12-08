@@ -159,8 +159,6 @@ public:
 	// Ряд после смены источника начинается позже общей шкалы времени.
 	bool readAligned(uint16_t rows, uint16_t point, int16_t &value);
 
-	inline uint16_t get_num()  {return num;}              // Получить число накопленных точек
-	inline uint16_t get_size() {return size;}             // Ёмкость кольца, задана в init()
 
 private:
 	CHART_DATA_TYPE *data;                                // указатель на массив для накопления данных
@@ -179,7 +177,6 @@ void Charts_set_param(uint8_t index, char param, char *value);
 //  Сама запись, файлы и веб - Statistics.cpp; здесь только то, что можно проверить на хосте.
 // ---------------------------------------------------------------------------
 #define HISTORY_SD_BLOCK                512     // блок SD, как SD_BLOCK в Statistics.h
-#define HISTORY_STAMP_LEN               14      // метка записи ггггммддччммсс
 #define HISTORY_MINUTE_REC_PER_DAY      1440    // записи раз в минуту, при работе круглые сутки
 #define HISTORY_DETAIL_RESERVE_PER_DAY  720     // резерв файла на детализацию: ~24 события по 30 записей
 #define HISTORY_DETAIL_MARGIN_BLOCKS    64      // запас блоков, который детализация не трогает

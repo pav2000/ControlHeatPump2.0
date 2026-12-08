@@ -71,7 +71,6 @@ int8_t devVaconFC::initFC()
 	current = 0; // Текуший ток инвертора
 	powerHighCnt = 0; // счётчики подтверждения превышений
 	currentHighCnt = 0;
-	last_ctrl = 0; // последнее слово управления (2001)
 	startCompressor = 0; // время старта компрессора
 	state = ERR_LINK_FC; // Состояние - нет связи с инвертором по Modbus
 #if VACON_MODEL == 20 && !defined(FC_ANALOG_CONTROL)
@@ -326,7 +325,6 @@ int8_t devVaconFC::get_readState()
 					HP.raise_ModbusError(exchange, "VACON");
 					return err;
 				}
-				last_ctrl = FC_C_STOP;
 				unexpectedStopTick = now;
 			} else if(now - unexpectedStopTick > FC_DEACCEL_TIME / 100) {
 				err = ErrorNumber(ErrorCatalog::Code::kCOMP_NO_STOP);
@@ -592,7 +590,6 @@ int8_t devVaconFC::start_FC()
 		HP.dRelay[RCOMP].set_ON();
 #else
 		err = write_0x06_16(FC_CONTROL, FC_C_RUN, &exchange); // Команда Ход
-		if(!err) last_ctrl = FC_C_RUN;
 #endif
 	}
 #endif // DEMO	
@@ -676,7 +673,6 @@ int8_t devVaconFC::stop_FC()
     	}
   #ifdef MODBUS_PORT_NUM
         err = write_0x06_16(FC_CONTROL, FC_C_STOP, &exchange); // подать команду ход/стоп через Modbus
-        if(!err) last_ctrl = FC_C_STOP;
   #else
         err = OK;
   #endif
@@ -928,9 +924,9 @@ void devVaconFC::get_infoFC(char* buf)
 				buf += m_snprintf(buf, 256, "2109 (V1.7)|Выходное напряжение (В)|%.1d;2110 (V1.8)|Напряжение шины постоянного тока (В)|%d;", (int)(i >> 16), (int)(i & 0xFFFF));
 #endif
 				buf += m_snprintf(buf, 256, "0008 (V1.9)|Температура радиатора (°С)|%d;", read_tempFC());
-				i = read_0x03_32(FC_POWER_DAYS); // +FC_POWER_HOURS (low word)
+				i = read_0x03_32(FC_POWER_DAYS); // Регистр 829 (часы) читается как младшее слово.
 				buf += m_snprintf(buf, 256, "0828 (V3.3)|Время включения инвертора (дней:часов)|%d:%d;", (int)(i >> 16), (int)(i & 0xFFFF));
-				i = read_0x03_32(FC_RUN_DAYS); // +FC_RUN_HOURS (low word)
+				i = read_0x03_32(FC_RUN_DAYS); // Регистр 841 (часы) читается как младшее слово.
 				buf += m_snprintf(buf, 256, "0840 (V3.5)|Время работы компрессора (дней:часов)|%d:%d;", (int)(i >> 16), (int)(i & 0xFFFF));
 				buf += m_snprintf(buf, 256, "0842 (V3.6)|Счетчик аварийных отключений|%d;", read_0x03_16(FC_NUM_FAULTS));
 
@@ -953,7 +949,8 @@ void devVaconFC::get_infoFC(char* buf)
 		m_snprintf(buf, 256, "|Режим тестирования!|;");
 	}
 }
-// Сброс сбоя инвертора
+// Сбрасывает сбой Vacon и возвращает true, если инвертор вышел из аварии.
+// Если передан exchange, записывает в него результат обмена, иначе регистрирует ошибку связи.
 boolean devVaconFC::reset_errorFC(ModbusResult *exchange)
 {
 #ifdef DEMO
@@ -967,10 +964,8 @@ boolean devVaconFC::reset_errorFC(ModbusResult *exchange)
 	if(state & FC_S_FLT) {
 		write_0x06_16(FC_CONTROL, 0, &result);
 		if(result.Succeeded()) {
-			last_ctrl = 0;
 			_delay(100);
 			write_0x06_16(FC_CONTROL, FC_C_RST, &result);
-			if(result.Succeeded()) last_ctrl = FC_C_RST;
 			_delay(100);
 		}
 	}
@@ -1036,22 +1031,6 @@ uint16_t devVaconFC::readActiveFault()
 	return Modbus.readHoldingRegisters16(FC_MODBUS_ADR, FC_ERROR - 1, &fault).Succeeded() ? fault : 0;
 }
 #endif
-
-// Возвращает состояние Vacon по Modbus или рассчитанное в DEMO и аналоговом профиле.
-// Обновляет сохранённый статус и измерения при программном опросе.
-int16_t devVaconFC::read_stateFC()
-{
-#ifdef DEMO
-    get_readState();
-    return state;
-#endif
-#ifndef FC_ANALOG_CONTROL // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
-    return state = read_0x03_16(FC_STATUS);
-#else
-    get_readState();
-    return state;
-#endif
-}
 
 // Температура радиатора
 int16_t devVaconFC::read_tempFC()

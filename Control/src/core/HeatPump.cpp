@@ -406,7 +406,6 @@ void HeatPump::initHeatPump()
 	eevServiceIssuing = false;
 #endif
 	uint8_t i;
-	flags = 0;
 	eraseError();
 
 	for(i = 0; i < TNUMBER; i++) sTemp[i].initTemp(i);            // Инициализация датчиков температуры
@@ -910,9 +909,6 @@ if(b && (get_modWork() & pBOILER)){
 
     applyCirculation(); // Общий исполнитель для обоих вариантов гидравлики.
     _delay(d);
-   	if(!b) {
-   		SETBIT0(flags, fHP_BoilerTogetherHeat);
-   	}
 
 	const bool inNow  = dRelay[PUMP_IN].get_Relay();
 	const bool outNow = dRelay[PUMP_OUT].get_Relay();
@@ -1141,7 +1137,6 @@ void HeatPump::StartResume(boolean start)
 		journal.event(Journal::Stamp::Time, "BOILER", "SALMONELLA", "Обеззараживание прервано пуском ТН");
 	onSalmonella = false;                                  // Если true то идет Обеззараживание
 	onBoiler = false;                                      // Если true то идет нагрев бойлера
-	SETBIT0(flags, fHP_BoilerTogetherHeat);
 
 	if(!checkStartConfiguration(start)) return;
 
@@ -1266,8 +1261,6 @@ void HeatPump::StopWait(boolean stop)
      dRelay[RPUMPB].set_OFF();     // выключить насос циркуляции ГВС
   #endif
 
-  SETBIT0(flags, fHP_BoilerTogetherHeat);
-
   #ifdef RELAY_ALL_OFF_ON_STOP  // случаи бывают разные - должно работать без костылей.- но лучше перебдеть -))
    relayAllOFF(); // Все выключить, все (на всякий случай), * внимание - выключатся реле по расписанию!
   #endif 
@@ -1388,7 +1381,6 @@ MODE_COMP  HeatPump::UpdateBoiler()
     if(request.heat && !stopped) {
         if(is_BoilerHeaterAllowed()) {
             dRelay[RBOILER].set_ON();
-            SETBIT0(flags, fHP_BoilerTogetherHeat);
         }
         if(!GETBIT(Prof.Boiler.flags, fTurboBoiler)) return pCOMP_OFF;
     } else {
@@ -2135,5 +2127,3 @@ int32_t updatePID(int32_t errorPid, PID_STRUCT &pid, PID_WORK_STRUCT &pidw)
 	pidw.pre_err = errorPid; // запомнить предыдущую ошибку
 	return round_div_int32(newVal, 1000); // Учесть разрядность коэффициентов (ТЫСЯЧНЫЕ), выход в СОТЫХ
 }
-
-void UpdatePIDbyTime(uint16_t, uint16_t, PID_STRUCT &) {}

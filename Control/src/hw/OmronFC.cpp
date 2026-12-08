@@ -100,7 +100,7 @@ int8_t devOmronMX2::initFC()
   pin = PIN_DEVICE_FC;
   _data.level0=0;                                  // Отсчеты ЦАП соответсвующие 0   мощности
   _data.level100=4096;                             // Отсчеты ЦАП соответсвующие 100 мощности
-  _data.levelOff=10;                               // Исторический LOFF, на выход ЦАП не влияет.
+  _data.reservedLevelOff=10;                       // Прежнее начальное значение для двоичного формата.
   #endif
   flags=0x00;                               		 // флаги  0 - наличие FC
   _data.setup_flags=0x00;                                // флаги
@@ -670,7 +670,6 @@ int8_t devOmronMX2::settingFC(const char *var, char *ret, float x)
 #ifdef FC_ANALOG_CONTROL
 		FC_SETTING(LEVEL0, level0, 0, 4096, SignedInt),
 		FC_SETTING(LEVEL100, level100, 0, 4096, SignedInt),
-		FC_SETTING(LEVELOFF, levelOff, 0, 4096, SignedInt),
 #endif
 	};
 #undef FC_SETTING
@@ -722,7 +721,6 @@ void devOmronMX2::get_paramFC(char *var,char *ret)
     if(strcmp(var,fc_cPOWER)==0)                {  _ftoa(ret,(float)power/10.0,1); } else
     if(strcmp(var,fc_INFO1)==0)                 {  _ftoa(ret,(float)power/10.0,1); strcat(ret, " кВт"); } else
     if(strcmp(var,fc_cCURRENT)==0)              {  _ftoa(ret,(float)current/100.0,2); } else
-    if(strcmp(var,fc_AUTO_RESET_FAULT)==0)      {  strcat(ret,(char*)(GETBIT(_data.setup_flags,fAutoResetFault) ? cOne : cZero)); } else
     if(strcmp(var,fc_ANALOG)==0)                { // Флаг аналогового управления
 		                                        #ifdef FC_ANALOG_CONTROL                                                    
 		                                         strcat(ret,(char*)cOne);
@@ -750,7 +748,6 @@ boolean devOmronMX2::set_paramFC(char *var, float x)
 	if(stored >= 0) return stored != 0;
     if(strcmp(var,fc_ON_OFF)==0)                { if (x==0) stop_FC();else start_FC();return true;  } else 
     if(strcmp(var,fc_FC)==0)                    { int16_t t = rd(x, 100); if((t>=_data.minFreqUser)&&(t<=_data.maxFreqUser)){set_target(t,true, _data.minFreqUser, _data.maxFreqUser); return true; }else return false; } else
-    if(strcmp(var,fc_AUTO_RESET_FAULT)==0)      { if (x==0) SETBIT0(_data.setup_flags,fAutoResetFault);else SETBIT1(_data.setup_flags,fAutoResetFault);return true;  } else // для Омрона код не написан
 
     // Замок Modbus здесь не отдаётся: его никто не брал. Прежний веб брал его перед set_paramFC, нынешний
     // (WebApiGet.cpp, apiFcSet) - нет, и отдача чужого мьютекса из веб-задачи при транзакции ReadSensor

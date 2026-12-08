@@ -317,11 +317,6 @@ int base64_decode(char * output, char * input, int inputLen) {
   return decLen;
 }
 
-int base64_enc_len(int plainLen) {
-  int n = plainLen;
-  return (n + 2 - ((n + 2) % 3)) / 3 * 4;
-}
-
 inline void a3_to_a4(unsigned char * a4, unsigned char * a3) {
   a4[0] = (a3[0] & 0xfc) >> 2;
   a4[1] = ((a3[0] & 0x03) << 4) + ((a3[1] & 0xf0) >> 4);
@@ -476,19 +471,6 @@ xCopyChar:
         }
         
        *dst = '\0';  // Добавить конец строки
-}
-
-// Заполняет и выбирает нужный элемент (нумерация c 0) для тега select
-// Формат select: "Первый элемент:0;Второй элемент:0;Третий элемент:0;"
-char *web_fill_tag_select(char *str, const char *select, uint8_t selected)
-{
-	char *outstr = str + m_strlen(str);
-	strcat(outstr, select);
-	do {
-		if((outstr = strchr(++outstr, ';')) == NULL) break;
-	} while(selected--);
-	if(outstr != NULL) *(outstr-1) = '1';
-	return str;
 }
 
 // Декодирует запись между курсором p и end. При успехе сдвигает p,

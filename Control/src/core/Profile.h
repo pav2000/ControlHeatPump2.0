@@ -68,7 +68,6 @@ class Profile                         // Класс профиль
     void     api_table(ApiOut *o);                          // таблица слотов для веб-API: JSON-массив объектов
     void     api_slot_get(uint8_t num, uint8_t what, ApiOut *o); // what: 1 имя, 2 описание, 3 признак «в списке» (текущий профиль - живые данные)
     int8_t   copy_slot(int8_t src, int8_t dst);             // копия слота src в слот dst; в текущий профиль нельзя
-    char *get_info(char *c,int8_t num);                     // ДОБАВЛЯЕТ к строке с - описание профиля num
     int16_t save(int8_t num);                               // Записать профайл в еепром под номерм num
     int32_t load(int8_t num);                               // загрузить профайл num из еепром память
     int8_t  loadFromBuf(int32_t adr,byte *buf);             // Считать настройки из буфера на входе адрес с какого, на выходе код ошибки (меньше нуля)
@@ -86,7 +85,6 @@ class Profile                         // Класс профиль
     inline boolean cache_used(int8_t num) { return cache_magic[num] == 0xaa; } // слот записан?
     int32_t erase(int8_t num);                              // стереть профайл num из еепром  (ставится признак пусто)
     void    info_txt(char *ret);                            // активный профиль для settings.txt (номер, имя, описание)
-    int16_t get_lenProfile(){return dataProfile.len;}       // получить длину профиля при записи
     int8_t  get_idProfile(){return dataProfile.id;}         // получить номер текущего профиля
       
     // Установка параметров

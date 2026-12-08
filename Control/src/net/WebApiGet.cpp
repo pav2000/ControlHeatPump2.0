@@ -42,7 +42,8 @@
 // Системная информация для разработчика: «подпись|значение;...», разделы - строки <b>…</b>. Источник ключа sys.info.
 static int spiBusMHz(SpiDev d) { const uint8_t scbr = spiBusScbr(d); return scbr ? (int) (F_CPU / 1000000UL / scbr) : 0; }
 
-// Дописывает системные сведения и счётчики диагностики в strReturn.
+// Дописывает системные сведения, состояние ТН и счётчики в выходной буфер strReturn.
+// Возвращаемого значения нет.
 static void sysInfoText(char *strReturn)
 {
 	strcat(strReturn,"Источник загрузкки web интерфейса |");
@@ -84,7 +85,7 @@ static void sysInfoText(char *strReturn)
 	strcat(strReturn,";");
 
 	// Вывод строки статуса
-	strReturn += m_snprintf(strReturn += strlen(strReturn), 256, "Строка статуса ТН <sup>4</sup>|State:%d modWork:%X[%s] fHP:%X", HP.get_State(), HP.get_modWork(), Ret_Text(HP.get_ret()), HP.flags);
+	strReturn += m_snprintf(strReturn += strlen(strReturn), 256, "Строка статуса ТН <sup>4</sup>|State:%d modWork:%X[%s]", HP.get_State(), HP.get_modWork(), Ret_Text(HP.get_ret()));
 	strcat(strReturn,";");
 
 	strcat(strReturn,"<b> Времена</b>|;");
@@ -932,14 +933,13 @@ static const ApiParam apiFcTab[] = {
 	FCK(fc_cPOWER,  PF_RO, MK_NUM,  1, 0, 0),              // текущая мощность, Вт
 	FCK(fc_INFO1,   PF_RO, MK_TEXT, 1, 0, 0),
 	FCK(fc_cCURRENT, PF_RO, MK_NUM, 100, 0, 0),
+#ifdef FC_VACON
 	FCK(fc_AUTO_RESET_FAULT, 0, MK_BOOL, 1, 0, 0),
+#endif
 	FCK(fc_ANALOG,  PF_RO, MK_BOOL, 1, 0, 0),
 	FCK(fc_DAC,     PF_RO, MK_INT,  1, 0, 0),
 	FCK(fc_LEVEL0,  0,     MK_INT,  1, 0, 4096),              // только при FC_ANALOG_CONTROL, иначе null
 	FCK(fc_LEVEL100, 0,    MK_INT,  1, 0, 4096),
-#ifndef FC_VACON
-	FCK(fc_LEVELOFF, 0,    MK_INT,  1, 0, 4096),
-#endif
 	FCK(fc_BLOCK,   0,     MK_BOOL, 1, 0, 0),                 // запись 0 снимает блокировку, 1 ставит
 	FCK(fc_ERROR,   PF_RO, MK_INT,  1, 0, 0),
 	FCKR(fc_UPTIME, 0, MK_INT, 1, FB_UPTIME),
@@ -1222,19 +1222,18 @@ static int apiAct_sdm_link(ApiOut *o, const char *)
 #ifdef EEV_DEF
 static int apiAct_eev_zero(ApiOut *o, const char *) { if(!HP.beginEEVService()) return AE_BUSY; int r = HP.dEEV.set_zero(); HP.endEEVService(); if(r != OK) return AE_FAIL; api_put_int(o, r); return AE_OK; }   // закрыть ЭРВ с запасом, ответ - код ошибки (0 - успех)
 #endif
-// Инвертор: действия идут через очередь команд или прямой вызов
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+// Ставит в очередь программирование Omron по Modbus при выключенном ТН.
+// Аргумент команды не используется. Пишет подтверждение в o и возвращает статус API.
 static int apiAct_fc_program(ApiOut *o, const char *)
 {
-#ifdef DEMO
-	(void)o;
-	return AE_NA;
-#endif
 	if(!HP.dFC.get_present()) return AE_NA;
 	if(HP.get_modWork() != pOFF) return AE_BUSY;                // только на выключенном ТН
 	HP.sendCommand(pPROG_FC);
 	api_put(o, "\"ok\"");
 	return AE_OK;
 }
+#endif
 static int apiAct_reset_fc_errors(ApiOut *o, const char *)
 {
 	if(!HP.dFC.get_present()) return AE_NA;
@@ -1272,18 +1271,6 @@ static int apiAct_profile_load(ApiOut *o, const char *p)
 	api_put_int(o, r);
 	return AE_OK;
 }
-// Сохраняет профиль с номером из p, записывает длину в o. Возвращает статус веб-API.
-static int apiAct_profile_save(ApiOut *o, const char *p)
-{
-	int n = api_slot_arg(p);
-	if(n < 0) return AE_BAD_VALUE;
-	SettingsLock lock(HP.saving);
-	if(!lock) return AE_BUSY;
-	int16_t r = HP.Prof.save(n);
-	if(r < 0) return AE_FAIL;
-	api_put_int(o, r);
-	return AE_OK;
-}
 // Удаляет профиль с номером из p, записывает длину в o. Возвращает статус веб-API.
 static int apiAct_profile_erase(ApiOut *o, const char *p)
 {
@@ -1309,17 +1296,6 @@ static int apiAct_profile_copy(ApiOut *o, const char *p)
 	if(r < 0) return AE_BAD_VALUE;
 	if(r == 0) return AE_CONFLICT;                          // в текущий профиль копировать нельзя
 	api_put(o, "\"ok\"");
-	return AE_OK;
-}
-static int apiAct_profile_info(ApiOut *o, const char *p)
-{
-	int n = api_slot_arg(p);
-	if(n < 0) return AE_BAD_VALUE;
-	if(o->cap - o->len < 400) return AE_TOO_BIG;
-	char *t = o->p + o->len + 1;                            // текст до ~190 байт пишется в свободную часть буфера и экранируется на месте
-	t[0] = 0;
-	HP.Prof.get_info(t, n);
-	api_str_inplace(o);
 	return AE_OK;
 }
 static int apiAct_dbg_default(ApiOut *o, const char *) { dbgFlags = Dbg_Defaults(); api_put(o, "\"ok\""); return AE_OK; }   // все флаги в рабочий набор
@@ -1531,7 +1507,9 @@ static const ApiAction apiActions[] = {
 #ifdef EEV_DEF
 	{ "eev.zero",       0, apiAct_eev_zero, 1 },
 #endif
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
 	{ "fc.program",     0, apiAct_fc_program },
+#endif
 	{ "reset.fc_errors", 0, apiAct_reset_fc_errors },
 	{ "reset.fc",       0, apiAct_reset_fc },
 #ifdef USE_ELECTROMETER_SDM
@@ -1546,10 +1524,8 @@ static const ApiAction apiActions[] = {
 	{ "test.narodmon",  0, apiAct_test_narodmon },
 	{ "power.off",      1, apiAct_power_off },
 	{ "profile.load",   1, apiAct_profile_load },
-	{ "profile.save",   0, apiAct_profile_save },
 	{ "profile.erase",  0, apiAct_profile_erase },
 	{ "profile.copy",   0, apiAct_profile_copy },
-	{ "profile.info",   1, apiAct_profile_info },
 	{ "save.all",       0, apiAct_save_all },
 	{ "save.schedule",  0, apiAct_save_schedule },
 	{ "save.stats",     0, apiAct_save_stats },
@@ -1591,6 +1567,11 @@ static void api_ver(const ApiCtx *c, ApiOut *o)
 		",\"fc_type\":\"vacon\""
 #else
 		",\"fc_type\":\"omron\""
+#endif
+#if !defined(FC_VACON) && !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
+		",\"fc_program\":1"
+#else
+		",\"fc_program\":0"
 #endif
 #ifdef TCOMPIN
 		",\"tcompin\":1"

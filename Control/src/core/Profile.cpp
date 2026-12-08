@@ -640,24 +640,6 @@ int8_t Profile::copy_slot(int8_t src, int8_t dst)
 	return 1;
 }
 
-// ДОБАВЛЯЕТ к строке с - описание профиля num
-char *Profile::get_info(char *c,int8_t num)  
-{
-  // Всё из кеша: профили и так в оперативной памяти.
-  if (num<0 || num>=I2C_PROFIL_NUM) {strcat(c,"Error read profile"); return c; }
-  if (cache_magic[num]!=0xaa)  {strcat(c,"Empty profile"); return c;}
-  memcpy(&temp_prof, &cache[num].dataProfile, sizeof(temp_prof));
-    // прочли формируем строку с описанием
-    if(GETBIT(temp_prof.flags, fEnabled)) strcat(c,"* ");                         // отметка об использовании в списке
-    strcat(c,temp_prof.name);
-    strcat(c,":  ");
-    strcat(c,temp_prof.note);
-    strcat(c," [");
-    DecodeTimeDate(temp_prof.saveTime,c);
-    strcat(c,"]");
-    return c;
-}
-
 // Удаляет слот num из области EEPROM. Возвращает длину профиля либо код отказа.
 int32_t Profile::erase(int8_t num)
 {
@@ -749,7 +731,6 @@ int32_t Profile::load_from_EEPROM_SaveON_mode(int8_t id)
 //    молчаливое переполнение, теперь range.
 //  - макросы PN_* (ParamRegistry.h) проверяют на этапе компиляции, что граница*масштаб
 //    помещается в поле: rd() возвращает int16, и выход за него - неопределённое поведение.
-//  - UpdatePIDbyTime() при записи периода ПИД не зовётся: это пустая заглушка.
 // ---------------------------------------------------------------------------
 enum { H_RULE = 1, H_TP, H_SCHON, H_SCHAH, H_SALM, H_SCHED, H_URG };
 
@@ -815,7 +796,6 @@ static const ApiParam apiBoilerTab[] = {
 	PN_BIT(boil_BOILER_ON,       offsetof(type_SaveON, flags), fBoilerON, PT_B8, 0, 0, PF_UW, 1),
 	PN_BIT(boil_SCHEDULER_ON,    BO(flags), fSchedule,         PT_B16, 0, H_SCHON, 0, 0),
 	PN_BIT(boil_SCHEDULER_ADDHEAT,BO(flags), fScheduleAddHeat, PT_B16, 0, H_SCHAH, 0, 0),
-	PN_BIT(boil_TOGETHER_HEAT,   BO(flags), fBoilerTogetherHeat,PT_B16, 0, 0, 0, 0),
 	PN_BIT(boil_fBoilerPID,      BO(flags), fBoilerPID,        PT_B16, 0, 0, 0, 0),
 	PN_BIT(boil_TURBO_BOILER,    BO(flags), fTurboBoiler,      PT_B16, 0, 0, 0, 0),
 	PN_BIT(boil_SALMONELLA,      BO(flags), fSalmonella,       PT_B16, 0, H_SALM, 0, 0),

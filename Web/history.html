@@ -156,7 +156,6 @@ function setHist(on, key) {           // key: ohp.hist - запись истор
 		else { stUnsaved(true); stRefresh(); }
 	});
 }
-function iso(d) { return d.getFullYear() + '-' + SvgChart.pad2(d.getMonth() + 1) + '-' + SvgChart.pad2(d.getDate()); }
 
 window.onload = function() {
 	stPanel({apply: false, note: 'Запись истории на SD сохраняется записью в EEPROM.'});

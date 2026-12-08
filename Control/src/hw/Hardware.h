@@ -126,7 +126,6 @@ public:
   boolean get_testInput(){return cfg.testInput;}             // Получить Состояние датчика в режиме теста
   int8_t  set_testInput(int16_t i);                      // Установить Состояние датчика в режиме теста
   boolean get_alarmInput(){return cfg.alarmInput;}           // Состояние аварии датчика
-  boolean is_alarm() { return Input == cfg.alarmInput; }	// Датчик сработал?
   int8_t  set_alarmInput(int16_t i);                     // Установить Состояние аварии датчика
   inline int8_t  get_pinD(){return pin;}                 // Получить ногу куда прицеплен датчик
   TYPE_SENSOR get_typeInput(){return type;}              // Получить тип датчика
@@ -180,7 +179,6 @@ public:
   void    after_load(void);                                  // после загрузки настроек: недопустимый kf -> из FrequencySetup
   uint16_t get_Capacity(){return cfg.Capacity;}              // Получить теплоемкость
   int8_t set_Capacity(uint16_t c);                       // Установить теплоемкость больше 5000 не устанавливается
-  TEST_MODE get_testMode(){return testMode;}             // Получить текущий режим работы
   void  set_testMode(TEST_MODE t){testMode=t;}           // Установить значение текущий режим работы
   inline int8_t  get_pinF(){return pin;}                 // Получить ногу куда прицеплен датчик
   uint8_t *get_save_addr(void) { return (uint8_t *)&cfg; } // Адрес структуры сохранения
@@ -242,13 +240,13 @@ private:
 // ---- ЭРВ ТОЛЬКО ОДНА ШТУКА ВСЕГДА (не массив) ----
 #define fPresent         		0   // флаг наличие Объекта един для всего!!!! определение смотри выше
 #define fOneSeekZero     		1	// Флаг однократного поиска "0" ЭРВ (только при первом включении ТН)
-#define fEnterInPercent  		2	// Ввод на веб-странице в %, иначе в шагах
+// Бит 2 настроек ЭРВ зарезервирован: прежний флаг ввода в процентах.
 #define fCorrectOverHeat 		3	// Включен режим корректировки перегрева
 #define fHoldMotor       		4	// Режим "удержания" шагового двигателя ЭРВ
 #define fEevClose        		5   // Флаг закрытие ЭРВ при выключении компрессора
 #define fLightStart      		6   // флаг Облегчение старта компрессора   приоткрытие ЭРВ в момент пуска компрессора
 #define fStartFlagPos    		7   // флаг Всегда начинать работу ЭРВ со стратовой позици
-#define fPID_PropOnMeasure		8   // ПИД пропорционально измерению (Proportional on Measurement), иначе пропорционально ошибке (Proportional on Error)
+// Бит 8 зарезервирован в сохраняемых флагах ЭРВ (бывший POM).
 #define fEEV_StartPosByTemp		9	// Стартовая позиция ЭРВ определяется по температуре подачи (пропорционально между EEV_START_POS_LOW_TEMP=StartPos и EEV_START_POS_HIGH_TEMP=PosAtHighTemp)
 // Бит 10 - прежнее «прямое управление» - удалён и НЕ ПЕРЕИСПОЛЬЗУЕТСЯ (EEV_FLAGBIT_DIRECT_OLD): в старых файлах он может быть установлен
 #define fEEV_Hybrid				EEV_FLAGBIT_HYBRID		// Алгоритм «Гибрид» (иначе ПИД)
@@ -328,18 +326,14 @@ public:
 	// Функции чтения настроек ЭРВ в бинарном виде
 	int16_t get_tOverheat(){return  _data.tOverheat;}     // Получить целевой перегрев
 	inline int16_t get_PID_time() { return  _data.pid_time; } // Получить ЗАДАННУЮ постоянную времени в секундах ЭРВ
-	int16_t get_Correction(){return _data.Correction;}     // Получить поправку в градусах для правила работы ЭРВ «TEVAOUT-TEVAIN».  СОТЫЕ ГРАДУСА
-	int16_t get_manualStep(){return _data.manualStep;}     // Получить число шагов открытия ЭРВ для правила работы ЭРВ «Manual»
 	uint8_t get_typeFreon(){return FREON; }     			// Получить тип фреона
 	RULE_EEV get_ruleEEV(){return _data.ruleEEV;}          // Получить правило перегрева
 	void get_ruleEEVtext(char *strReturn);				 // Получить правило перегрева как строку
 	uint8_t sensors_needed();							 // Датчики, обязанные быть привязанными для правила перегрева (OHN_*)
 	boolean get_HoldMotor(){return GETBIT(_data.flags,fHoldMotor);}      // Получить флаг Удержания шагового двигателя
-	boolean get_OneSeekZero(){return GETBIT(_data.flags,fOneSeekZero);}  // Получить флаг однократного поиска "0" ЭРВ
 	boolean get_EevClose(){return GETBIT(_data.flags,fEevClose);}        // Получить флаг закрытие ЭРВ при выключении компрессора
 	boolean get_LightStart(){return GETBIT(_data.flags,fLightStart);}    // Получить флаг Облегчение старта компрессора   приоткрытие ЭРВ в момент пуска компрессора
 	boolean get_StartFlagPos(){return GETBIT(_data.flags,fStartFlagPos);}// Получить флаг Всегда начинать работу ЭРВ со стратовой позици
-	boolean get_fEEVStartPosByTemp() { return GETBIT(_data.flags,fEEV_StartPosByTemp); }
 	uint16_t get_flags() { return _data.flags; }
 
 	uint8_t get_delayOnPid(){return _data.delayOnPid;}
@@ -353,12 +347,9 @@ public:
 	char*   get_note(){ return note;}                      // Прочитать описание ЭРВ
 	char*   get_name(){ return name;}                      // Прочитать имя ЭРВ
 	int8_t  get_lastErr(){return err;}                     // Получить последнюю ошибку
-	void    set_error(int8_t error) { err = error; }		// Установить ошибку
-	int16_t get_minEEV(){return  _data.minSteps;}          // Число шагов при котором ЭРВ начинает открываться (холостой ход) может быть равным 0
 	int16_t get_maxEEV(){return  _data.maxSteps;}          // Максимальное число шагов ЭРВ (диапазон)
 	inline boolean get_present(){return GETBIT(_data.flags,fPresent);} // Наличие EEV в текущей конфигурации
 
-	TEST_MODE get_testMode(){return testMode;}             // Получить текущий режим работы
 	void set_testMode(TEST_MODE t){ if(t == SAFE_TEST && testMode != SAFE_TEST) simulatedPosition = stepperEEV.currentPosition(); testMode=t; }
 
 	// Сохранение
@@ -397,13 +388,12 @@ private:
 // Флаги Инвертора, рабочие (flags)
 #define fFC         	0        // флаг наличие инвертора
 #define fFC_RetOil 		1        // Возврат масла
-#define fPower      	2        // флаг режим ограничения мощности (резерв - сейчас ограничение всегда)
+// Бит 2 зарезервирован: прежний флаг режима ограничения мощности.
 #define fOnOff      	3        // флаг включения-выключения инвертора
 #define fErrFC      	4        // флаг глобальная ошибка инвертора - работа инвертора запрещена
 #define fAutoResetFault	5        // флаг Автосброс не критичного сбоя инвертора
 #define fLogWork		6		 // УСТАРЕЛО: перенесён в флаг отладки FCW (DebugFlags.h), читается только при переносе настроек
 #define fFC_RetOilSt 	7        // Возврат масла рабочий
-#define FC_SAVED_FLAGS 	((1<<fAutoResetFault) | (1<<fFC_RetOil))
 
 STRCONST(noteFC_OK,  " связь по Modbus установлена");                  // Все впорядке
 STRCONST(noteFC_NO,  " связь по Modbus потеряна, инвертор заблокирован");
@@ -425,65 +415,32 @@ uint16_t maxVoltage;                    // максимальное напряж
 uint16_t minVoltage;                    // минимальное напряжение (вольты) иначе ПРЕДУПРЕЖДЕНИЕ если 0 то не работает
 uint16_t maxPower;                      // максимальная мощность (ватты) напряжение иначе ошибка если 0 то не работает
 };
-// Input register Function code 04 to read input parameters:
-#ifdef USE_PZEM004T	// Использовать PZEM-004T v3 Modbus (UART)
-	static const char nameSDM[] = "PZEM-004";   // Имя счетчика
-	#define SDM_VOLTAGE          0x0000			// int16, 0.1V
-	#define SDM_CURRENT          0x0001			// int32, 0.001A
-	#define SDM_AC_POWER         0x0003			// int32, 0.1W
-	#define SDM_AC_ENERGY        0x0005			// int32, 1Wh
-	#define SDM_FREQUENCY        0x0007			// int16, 0.1Hz
-	#define SDM_POW_FACTOR       0x0008			// int16, 0.01
-	#define SDM_ALARM            0x0009			// 0xFFFF - Alarm, 0 - ok
-	// Holding Registers
-	#define SDM_ALARM_THRESHOLD  0x0001			// 1W
-	#define SDM_MODBUS_ADDR      0x0002			// 1..F7
-	// Special command
-	#define PWM_RESET_ENERGY	 0x42
-#else                                      // Регистры однофазного счетчика sdm120
-  #ifdef USE_SDM630    // Регистры 3-х фазного счетчика SDM630.
+// Входные регистры SDM для чтения функцией Modbus 04.
+#ifdef USE_SDM630    // Регистры 3-х фазного счетчика SDM630.
 	static const char nameSDM[] = "SDM630";                         // Имя счетчика
 	// Адрес уже уменьшен на 1
     #define SDM_VOLTAGE     42
     #define SDM_CURRENT     48
     #define SDM_AC_POWER    52
-    #define SDM_POWER       56
-    #define SDM_RE_POWER    60
     #define SDM_POW_FACTOR  62
     #define SDM_PHASE       66
-  #else
+#else
 	static const char nameSDM[] = "SDM120";                         // Имя счетчика
     #define SDM_VOLTAGE          0x0000    // (2 слова 4 байта формат float) Line to neutral volts.  Напряжение
     #define SDM_CURRENT          0x0006    // (2 слова 4 байта формат float) Current.  Ток
     #define SDM_AC_POWER         0x000c    // (2 слова 4 байта формат float) Active power.  Активная мощность
-    #define SDM_POWER            0x0012    // (2 слова 4 байта формат float) Apparent power.  Полная мощность
-    #define SDM_RE_POWER         0x0018    // (2 слова 4 байта формат float) Reactive power.  Реактивная мощность
     #define SDM_POW_FACTOR       0x001e    // (2 слова 4 байта формат float) Power factor. Коэффициент мощности
     #define SDM_PHASE            0x0024    // (2 слова 4 байта формат float) Phase angle Угол фазы
-  #endif
+#endif
 	// Общие регистры
 	#define SDM_FREQUENCY        0x0046        // (2 слова 4 байта формат float) Frequency частота
-	#define SDM_IMPORT_AC_ENERGY 0x0048        // (2 слова 4 байта формат float) Import active energy Потребленная активная энергия
-	#define SDM_EXPORT_AC_ENERGY 0x004a        // (2 слова 4 байта формат float) Export active energy Переданная активная энергия
-	#define SDM_IMPORT_RE_ENERGY 0x004c        // (2 слова 4 байта формат float) Import reactive energy Потребленная реактивная энергия
-	#define SDM_EXPORT_RE_ENERGY 0x004e        // (2 слова 4 байта формат float) Export reactive energy Переданная реактивная энергия
-	#define SDM_ENERGY           0x0156        // (2 слова 4 байта формат float) Общая энергия
 
 	#define SDM_AC_ENERGY        0x0156        // (2 слова 4 байта формат float) Total active energy Суммараная активная энергия
-	#define SDM_RE_ENERGY        0x0158        // (2 слова 4 байта формат float) Total reactive energy Суммараная реактивная энергия
 
 	// Modbus Protocol Holding Registers and Digital meter set up
 	// Function code 10 to set holding parameter ,function code 03 to read holding parameter
-	#define SDM_WIDTH_RELAY      0x000c        // (2 слова 4 байта формат float) Write relay on period in Width GetTickCounteconds: 60, 100 or 200, Ширина импульса на импульстом выходе
-	#define SDM_PARITY_STOP      0x0012        // (2 слова 4 байта формат float) Write the network port parity/stop bits for MODBUS Protocol, where: 0 = One stop bit and no parity, Network Parity Stop default. 1 = One stop bit and even parity. 2 = One stop bit and odd parity.3 = Two stop bits and no parity. Requires a restart to become effective.
 	#define SDM_ADR_MODBUS       0x0014        // (2 слова 4 байта формат float) Адрес на шине Modbus
 	#define SDM_BAUD_RATE        0x001C        // (2 слова 4 байта формат float) Write the network port baud rate for MODBUS Protocol, where:0 = 2400 bps. 1 = 4800 bps.2 = 9600 bps( default) 5=1200 bps Requires a restart to become effective Data Format:float
-	#define SDM_CT_CURRENT       0x0032        // (2 слова 4 байта формат float) CT Primary current Ranges from 1-2000, Default ID is 5
-	#define SDM_RELAY_MODE       0x0056        // (2 слова 4 байта формат HEX) 0001: Import active energy, 0002: Import + export active energy, 0004: Export active energy, (default). 0005: Import reactive energy, 0006: Import + export reactive energy, 0008: Export reactive energy,
-	#define SDM_TIME_SCROLL      0xf500        // (2 слова 4 байта формат BCD) Time of scroll display Data Format: BCD 0-30s Default 0:does not display in turns
-	#define SDM_RELAY_CONST      0xf910        // (2 слова 4 байта формат HEX) Pulse constant Data Format:Hex 0000: 0.001kwh(kvarh)/imp (default) 0001: 0.01kwh(kvarh)/imp 0002: 0.1kwh(kvarh)/imp 0003: 1kwh(kvarh)/imp
-	#define SDM_MEASURE_MODE     0xf920        // (2 слова 4 байта формат HEX) Measurement mode Data Format:Hex 0001:mode 1(total = import) 0002:mode 2 (total = import + export)(default) 0003:mode 3 (total = import - export)
-#endif
 
 // Измерения SDM, доступные в API и телеметрии.
 enum class SdmReading : uint8_t {
@@ -507,11 +464,9 @@ class devSDM
        bool hasReadingLink() const { return GETBIT(flags, fSDMLink) && !linkWarningActive; }
 
       int8_t  get_readState(uint8_t group);            // Прочитать инфо с счетчика
-      int8_t  get_lastErr(){return err;}               // Получить последнюю ошибку счетчика
       uint16_t get_numErr(){return numErr;}            // Получить число ошибок чтения счетчика
       char*   get_note(){return note;}                 // Получить описание датчика
       char*   get_name(){return name;}                 // Получить имя датчика
-      float   get_power(){return AcPower;}
        inline float get_Voltage(){return Voltage;}          // Напряжение
        inline float get_Power(){return AcPower;}            // Активная мощность
 

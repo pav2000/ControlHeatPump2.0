@@ -34,7 +34,6 @@
 #define REPEAT_TIME      (3*60*60)          // Повтор того же уведомления раньше не отправляется, сек (NotifyQueue.h, «ПОВТОРЫ»)
 
 // SMTP: константы протокола (RFC 5321/5322)
-#define SMTP_CRLF        "\r\n"             // ЕДИНСТВЕННЫЙ допустимый разделитель строк в SMTP, cStrEnd ("\n") здесь применять нельзя
 #define LEN_MAILBUF      1536               // Рабочая область для письма и SMS
 #define SMTP_MAX_LINE    900                // Порог разрезания строки тела, RFC 5321 разрешает до 998 без CRLF
 #define SMTP_FLUSH_AT    1400               // Порог сброса накопителя в сокет
@@ -171,7 +170,7 @@ class Message
     NOTIFY_TRY sendSMSCLUB();                                                // Отправить SMS через smsclub.mobi (Ukraine)
     NOTIFY_TRY smsExchange(const char *host);                                // Общий транспорт SMS: запрос из mailBuf, тело ответа в mailBuf
     NOTIFY_TRY smsVerdict(boolean ok);                                       // Итог по ответу сервиса: журнал и признак ошибки
-    // Транспорт SMTP, все строки завершаются SMTP_CRLF
+    // Транспорт SMTP, все строки завершаются CR+LF
     void    setRetMail(const char *s);                                       // Скопировать ответ сервера в retMail с гарантированным нулем в конце
     void    setRetTest(const char *prefix, const char *recipient, const char *answer); // Собрать ответ на тестовое уведомление с контролем границ retTest
     boolean smtpReadLine(char *buf, uint16_t size, uint32_t timeout);        // Прочитать одну строку ответа до LF, хвостовой CR срезается

@@ -38,7 +38,6 @@
 #include <stdint.h>
 #include <stdlib.h>          // abs() для макросов ниже
 
-#define sign(a) (a > 0 ? 1 : a < 0 ? -1 : 0)
 
 // ---- Util.cpp: числа и строки ----
 char* _itoa(int value, char *string);                 // дописывает в конец строки
@@ -59,7 +58,6 @@ bool parseInt16_t(const char* str, char sep, int16_t* ints, int maxNum, int base
 void urldecode(char *dst, char *src, uint16_t len);
 bool web_user_file_ok(const char *name);                       // можно ли роли user отдать этот файл (имя после urldecode)
 bool web_auth_match(const char *got, const char *hash, uint16_t hashLen);   // значение Authorization совпадает с эталоном целиком
-char *web_fill_tag_select(char *str, const char *select, uint8_t selected);
 
 // ---- Util.cpp: расписание (одно число - один день, массив 7 дней) ----
 bool set_Schedule(char *c, uint32_t *sh);
@@ -68,7 +66,6 @@ char *get_Schedule(uint32_t *sh);
 // ---- Util.cpp: base64 ----
 int base64_encode(char *output, char *input, int inputLen);
 int base64_decode(char *output, char *input, int inputLen);
-int base64_enc_len(int plainLen);
 
 // ---- Util.cpp: CRC16 и сериализация ----
 uint16_t calc_crc16(unsigned char * pcBlock, unsigned short len, uint16_t crc = 0xFFFF);

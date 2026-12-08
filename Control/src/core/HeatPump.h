@@ -42,7 +42,6 @@
 
 
 int32_t updatePID(int32_t errorPid, PID_STRUCT &pid, PID_WORK_STRUCT &pidw);
-void UpdatePIDbyTime(uint16_t new_time, uint16_t curr_time, PID_STRUCT &pid);
 
 /*/ Структура для хранения заголовка при сохранении настроек EEPROM
 struct type_headerEEPROM    // РАЗМЕР 1+1+2+2=6 байт
@@ -72,9 +71,6 @@ extern int32_t  motohour_IN_work;    // рабочий для счётчиков
 extern uint16_t task_updstat_chars;
 extern boolean  Charts_when_comp_on; // графики в памяти только при работе компрессора
 
-// Рабочие флаги ТН
-#define fHP_BoilerTogetherHeat	0			// Идет нагрев бойлера вместе с отоплением
-
 //  Работа с отдельными флагами, type_optionHP.flags:
 #define fAddHeat				0               // Общее разрешение котла для температурной и паузной ветвей.
 #define fBeep					1               // флаг Использование звука
@@ -82,14 +78,11 @@ extern boolean  Charts_when_comp_on; // графики в памяти толь�
 #define fHistory				3               // флаг записи истории на карту памяти
 #define fSaveON					4               // флаг записи в EEPROM включения ТН
 #define fTypeRHEAT				5               // Неактивная при none память типа: 0 резерв, 1 бивалент.
-#define fReserved6				6				// РЕЗЕРВ: раньше "на шине 1 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
-#define fReserved7				7				// РЕЗЕРВ: раньше "на шине 2 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
-#define fReserved8				8				// РЕЗЕРВ: раньше "на шине 3 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
-#define fReserved9				9				// РЕЗЕРВ: раньше "на шине 4 1-Wire только один датчик" (шины 2-4 нет, флаг не использовался). Не занимать без нужды
+// Биты 6–9 зарезервированы: прежние флаги одиночного датчика для шин 1-Wire 1–4.
 #define fSDMultiBlock			10				// флаг Многоблочное чтение SD (CMD18). Бит прежде нигде не использовался (был резерв "СК для регенерации геоконтура"), в сохранённых настройках 0
 #define fNextionOnWhileWork		11				// Включать дисплей, когда компрессор работает
 #define fWebStoreOnSPIFlash		12				// флаг, что веб морда лежит на SPI Flash, иначе на SD карте
-#define fReserved13				13				// РЕЗЕРВ: раньше "логировать обмен беспроводных датчиков" (радио удалено)
+// Бит 13 зарезервирован: прежний флаг журнала обмена беспроводных датчиков.
 #define fBackupPower			14				// Использование резервного питания от генератора (ограничение мощности)
 #define fSDMLogErrors			15              // РЕЗЕРВ: старый флаг журнала SDM, при загрузке очищается
 //  type_optionHP.flags2:
@@ -119,7 +112,7 @@ struct type_optionHP
  uint16_t delayRepeadStart;				// Задержка перед повторным включениме ТН при ошибке (попытки пуска) секунды
  uint16_t delayDefrostOn;				// ДЛЯ ВОЗДУШНОГО ТН Задержка после срабатывания датчика перед включением разморозки (секунды)
  uint16_t delayDefrostOff;				// ДЛЯ ВОЗДУШНОГО ТН Задержка перед выключением разморозки (секунды)
- uint16_t delayR4WAY;					// Задержка между переключением 4-х ходового клапана и включением компрессора, для выравнивания давлений (сек). Если включены эти опции (переключение тепло-холод)
+ uint16_t reservedDelayR4WAY;          // Бывшая задержка клапана, резерв для формата настроек.
  uint16_t delayBoilerSW;                // Пауза (сек) после переключение ГВС - выравниваем температуру в контуре отопления/ГВС что бы сразу защиты не сработали
  uint16_t delayBoilerOff;               // Время (сек) на сколько блокируются защиты при переходе с ГВС на отопление и охлаждение слишком горяче после ГВС
  int16_t  rsvSun1;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
@@ -140,7 +133,6 @@ struct type_optionHP
 //  Работа с отдельными флагами type_DateTimeHP
 #define fUpdateNTP     0                // флаг Обновление часов по NTP при старте
 #define fUpdateI2C     1                // флаг Обновление часов раз в час с I2C  часами
-#define fUpdateByHTTP  2                // флаг Обновление по HTTP - спец страница: define HTTP_TIME_REQUEST
 // Структура для хранения настроек времени, для удобного сохранения.
 struct type_DateTimeHP
 {
@@ -216,6 +208,7 @@ static_assert(sizeof(type_optionHP) < 128,
               "иначе префикс длины станет двухбайтовым и версия уедет со смещения 3");
 static_assert(offsetof(type_optionHP, numProf) == 1, "сдвинулся номер профиля");
 static_assert(offsetof(type_optionHP, flags) == 2, "сдвинулись флаги опций");
+static_assert(offsetof(type_optionHP, reservedDelayR4WAY) == 28, "сдвинулся резерв задержки клапана");
 static_assert(offsetof(type_optionHP, dbg2) == 56, "сдвинулось последнее поле опций");
 
 // ---- Часы и NTP ----
@@ -443,7 +436,6 @@ class HeatPump
     void set_subnet(IPAddress subnet) {Network.subnet=subnet;}  //  Установит subnet адрес
     void set_gateway(IPAddress gateway) {Network.gateway=gateway;}//  Установит gateway адрес
     uint16_t get_port() {return Network.port;}             //  получить порт вебсервера
-    inline uint16_t get_NetworkFlags() { return Network.flags; }
     uint16_t get_pingTime() {return Network.pingTime;}     //  получить время пингования сервера, 0 если не надо
     char *  get_pingAdr() {return Network.pingAdr;}         //  получить адрес сервера для пингования
     boolean get_NoPing() { return GETBIT(Network.flags,fNoPing);} //  Получить флаг блокировки пинга
@@ -461,7 +453,6 @@ class HeatPump
 	inline  char* get_passUser() { return Network.passUser; }
 
   // Параметры ТН
-   uint16_t get_delayRepeadStart(){return Option.delayRepeadStart;} // Получить время между повторными попытками старта
    void set_mode(MODE_HP b) {
        b = HouseModeAllowed(b, HouseOnlyHeat);
        if(Prof.SaveON.mode == b) return;
@@ -476,7 +467,6 @@ class HeatPump
    RULE_HP get_ruleHeat(){return Prof.Heat.Rule;}           // Получить алгоритм отопления
    boolean get_TargetCool(){return GETBIT(Prof.Cool.flags,fTarget);}  // Получить цель 0 - Дом 1 - Обратка
    boolean get_TargetHeat(){return GETBIT(Prof.Heat.flags,fTarget);}  // Получить цель 0 - Дом 1 - Обратка
-   uint16_t get_timeCool(){return Prof.Cool.pid_time;}      // Получить время интегрирования охлаждения
    uint16_t get_timeHeat(){return Prof.Heat.pid_time;}      // Получить время интегрирования отопления
    uint16_t get_timeBoiler(){return Prof.Boiler.pid_time;}  // Получить время интегрирования ГВС
    
@@ -489,7 +479,6 @@ class HeatPump
    boolean scheduleBoiler();                               // Проверить расписание бойлера true - нужно греть false - греть не надо
 
    // Опции ТН
-   uint16_t get_pausePump() {return Option.pausePump;};                // Время паузы  насоса при выключенном компрессоре, секунды
    uint16_t get_workPump() {return Option.workPump;};                  // Время работы  насоса при выключенном компрессоре, секунды
    uint8_t  get_Beep() {return GETBIT(Option.flags,fBeep);};           // подача звуковых сигналов
    uint8_t  get_SDMultiBlock() {return GETBIT(Option.flags,fSDMultiBlock);};   // многоблочное чтение SD (CMD18)
@@ -518,12 +507,9 @@ class HeatPump
 #endif
 
    uint8_t  get_nStart() {return Option.nStart;};                      // получить максимальное число попыток пуска ТН
-   uint8_t  get_sleep() {return Option.sleep;}                         //
-   uint16_t get_flags() { return Option.flags; }					  // Все флаги
    void     updateNextion(bool need_init);                             // Обновить настройки дисплея
   
    inline void  set_HP_OFF(){SETBIT0(motoHour.flags,fMH_ON);Status.State=pOFF_HP;}// Сброс флага включения ТН
-   inline void  set_HP_ON(){SETBIT1(motoHour.flags,fMH_ON);Status.State=pWORK_HP;}// Установка флага включения ТН
    inline bool  get_HP_ON() {return GETBIT(motoHour.flags,fMH_ON);}           // Получить значение флага включения ТН
 
    void     set_BoilerOFF(){SETBIT0(Prof.SaveON.flags,fBoilerON);}          // Выключить бойлер
@@ -619,7 +605,6 @@ class HeatPump
    
  
     void Pumps(boolean b, uint16_t d);    // Включение/выключение насосов, задержка после включения msec
-    uint8_t flags;						  // Рабочие флаги ТН
 
     int16_t get_temp_condensing(void);	    // Расчитать температуру конденсации
     int16_t get_temp_evaporating(void);		// Получить температуру кипения

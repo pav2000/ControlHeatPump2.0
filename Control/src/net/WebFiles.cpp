@@ -525,8 +525,8 @@ static const TxtKey txt_boilerLimits[] = {
 	{ "Tемпература подачи максимальная (C°): ", boil_TEMP_MAX }
 };
 
+// Опции и настройки циркуляции ГВС для текстового отчёта.
 static const TxtKey txt_boilerOptions[] = {
-	{ "Греть совместно с отоплением, если ТН работает на отопление: ", boil_TOGETHER_HEAT },
 	{ "Профилактика сальмонеллы (1 раз в неделю): ", boil_SALMONELLA },
 	{ "Длительная обработка сальмонеллы: ", boil_fSalmonellaHold },
 	{ "Управления циркуляционным насосом ГВС: ", boil_CIRCULATION },
@@ -551,20 +551,23 @@ static const TxtKey txt_heatPumpOptions[] = {
 	{ "Детализация ВКЛ/ВЫКЛ компрессора в истории (10 с, 5 мин): ", option_HistoryDetail }
 };
 
+// Действующие опции электрокотла и циркуляции отопления для отчёта.
 static const TxtKey txt_heatingCircuit[] = {
-	{ "Использование дополнительного ТЭНа отопления: ", option_ADD_HEAT },
+	{ "Использование дополнительного ТЭНа отопления: ", option_HEAT_ENABLED },
+	{ "Температурный режим дополнительного ТЭНа: ", option_HEAT_MODE },
+	{ "Разрешение дополнительного ТЭНа в паузах ТН: ", option_HEAT_PAUSE },
 	{ "Температура для управления дополнительным ТЭНом (C°): ", option_TEMP_RHEAT },
 	{ "Время работы насоса отопления при выключенном компрессоре (сек): ", option_PUMP_WORK },
 	{ "Время паузы насоса отопления при выключенном компрессоре (сек): ", option_PUMP_PAUSE }
 };
 
+// Настраиваемые задержки пуска и переключения контуров для отчёта.
 static const TxtKey txt_delays[] = {
 	{ "Минимальное время простоя компрессора (мин): ", option_PAUSE },
 	{ "Задержка включения компрессора после включения насосов (сек): ", option_DELAY_ON_PUMP },
 	{ "Задержка выключения насосов после выключения компрессора (сек): ", option_DELAY_OFF_PUMP },
 	{ "Задержка включения ТН после внезапного сброса контроллера (сек): ", option_DELAY_START_RES },
 	{ "Задержка перед повторным включением ТН при ошибке (попытки пуска) (сек): ", option_DELAY_REPEAD_START },
-	{ "Задержка между переключением реверсивного клапана и включением компрессора (сек): ", option_DELAY_R4WAY },
 	{ "Пауза после переключение ГВС (сек): ", option_DELAY_BOILER_SW },
 	{ "Время на сколько блокируются защиты при переходе с ГВС (сек): ", option_DELAY_BOILER_OFF }
 };
@@ -740,7 +743,8 @@ static const TxtKey txt_fcDac[] = {
 };
 #endif
 
-#ifndef FC_ANALOG_CONTROL
+#if defined(FC_VACON) && !defined(FC_ANALOG_CONTROL)
+// Параметры Vacon, действующие при управлении по Modbus.
 static const TxtKey txt_fcModbus[] = {
 	{ "Флаг автоматического сброса не критичной ошибки инвертора: ", fc_AUTO_RESET_FAULT }
 };
@@ -947,7 +951,9 @@ static bool writeSettingsReport(char *buffer, bool (*write)(void *, const char *
 		reportSettingsKeys(report, "fc", txt_fcDac);
 #else
 		report.line("Управление: Modbus");
+#ifdef FC_VACON
 		reportSettingsKeys(report, "fc", txt_fcModbus);
+#endif
 #endif
 		reportSettingsKeys(report, "fc", txt_fcPid);
 		reportSettingsKeys(report, "fc", txt_fcProtection);

@@ -29,7 +29,6 @@
 #define ERR_LINK_FC 0         	    // Состояние инертора - нет связи по Modbus
 #endif
 
-#define RECOVER_OIL_PERIOD_MUL		2  // Множитель периода
 
 #ifndef VACON_MODEL
 #define VACON_MODEL 10             // Модель Vacon: 10 или 20
@@ -41,30 +40,17 @@
 // Общие параметры Vacon 10 и Vacon 20 (стандартное приложение).
 // Чтение
 #define FC_FREQ_OUT		1			// Выходная частота, поступающая на двигатель
-#define FC_FREQ_REF		2			// Опорная частота для управления двигателем
 #define FC_TEMP			8			// Температуры радиатора инвертора, C
-#define FC_TEMP_MOTOR	9			// Расчетная температура двигателя, %
-#define FC_COMM_STATUS	808			// Состояние связи по шине Modbus. Формат: xx.yyy где xx = 0 – 64 (число сообщений об ошибках), yyy = 0 - 999 (число положительных сообщений)
 #define FC_POWER_DAYS	828			// Наработка, дней
-#define FC_POWER_HOURS	829			// Наработка, часов
 #define FC_RUN_DAYS		840			// Счетчик работы двигателя, дней
-#define FC_RUN_HOURS	841			// Счетчик работы двигателя, часов
 #define FC_NUM_FAULTS	842			// Счетчик отказов
 
 // Чтение / запись
-#define FC_REMOTE_CTRL	172			// Выбор источника сигналов управления: 0 = Клемма ввода/вывода, 1 = Шина Fieldbus
-#define FC_REMOTE_REF	117			// Выбор опорной частоты: 1 = Предустановленная скорость 0-7, 2 = Клавиатура, 3 = Шина Fieldbus, 4 = AI1, 5 = AI2, 6 = ПИ-регулятор
 #define FC_FREQ_MIN		101			// Мин. частота 0.01 Гц
 #define FC_FREQ_MAX		102			// Макс. частота 0.01 Гц
-#define FC_MOTOR_CTRL	600			// Режим управления двигателем: 0 = Управление частотой, 1 = Управление скоростью с разомкнутым контуром
-#define FC_MOTOR_Uf		108			// Вид кривой U/f: 0 = Линейная, 1 = Квадратичная, 2 = Программируемая
-#define FC_TORQUE_BOOST	109			// Форсировка момента: 0 = Запрещено, 1 = Разрешено
-#define FC_SW_FREQ		601			// Частота коммутации (ШИМ), 0.1 кГц
-#define FC_COMM_ST_RESET 815		// 1 = Сброс состояния связи FC_COMM_STATUS
 #define FC_MOTOR_NVOLT	110			// Номинальное напряжение двигателя
 #define FC_MOTOR_NA		113			// Номинальный ток двигателя
 #define FC_MOTOR_NCOS	120			// коэфф. мощности
-#define FC_MOTOR_MA		107			// Максимальный ток двигателя
 
 // Испытанный вариант использовал таймаут ModbusMaster 200 мс. При отдельном обновлении
 // заменить ku16MBResponseTimeout = 100 на 200 в Libraries/ModbusMaster/src/ModbusMaster.h
@@ -103,8 +89,6 @@
 // Запись
 #define FC_CONTROL		2001		// Слово управления FB
 #define FC_SET_SPEED	2003		// Задание скорости FB, 0.01 %
-#define FC_SOURCE		2004		// источник уставки, если P15.1=3
-#define FC_FEEDBACK		2005		// источник обратной связи, если P15.4=2
 
 // Валидация чтений: допустимый запас сверх номинала (%). Значение выше считается мусорным:
 // порча линии RS-485 проходит CRC, если кадр целый, но содержит значение чужого регистра.
@@ -131,7 +115,6 @@ STRCONST(FC_S_Z_str,  "Stopped,");
 // FC_CONTROL
 #define FC_C_RUN		0x01	// 0 - Останов, 1 - Выполнение
 #define FC_C_STOP		0
-#define FC_C_DIR		0x02	// 0 - По часовой стрелке, 1 - Против часовой стрелки
 #define FC_C_RST		0x04	// Сброс отказа
 
 const uint8_t FC_NonCriticalFaults[] = { 1, 2, 8, 9, 13, 14,/**/15, 16, 17, 25, 34, 41, 53 }; // Не критичные ошибки, которые можно сбросить
@@ -210,11 +193,9 @@ public:
   int16_t get_minFreq(){return _data.minFreq;}                  // Минимальная  частота инвертора (см компрессор) в 0.01
   int16_t get_minFreqCool(){return _data.minFreqCool;}          // Минимальная  частота инвертора при охлаждении в 0.01
   int16_t get_minFreqBoiler(){return _data.minFreqBoiler;}      // Минимальная  частота инвертора при нагреве ГВС в 0.01
-  int16_t get_minFreqUser(){return _data.minFreqUser;}          // Минимальная  частота инвертора РУЧНОЙ РЕЖИМ (см компрессор) в 0.01
   int16_t get_maxFreq(){return _data.maxFreq;}                  // Максимальная частота инвертора (см компрессор) в 0.01
   int16_t get_maxFreqCool(){return _data.maxFreqCool;}          // Максимальная частота инвертора в режиме охлаждения  в 0.01
   int16_t get_maxFreqBoiler(){return _data.maxFreqBoiler;}      // Максимальная частота инвертора в режиме ГВС в 0.01 Гц поглощение бойлера обычно меньше чем СО
-  int16_t get_maxFreqUser(){return _data.maxFreqUser;}          // Максимальная частота инвертора РУЧНОЙ РЕЖИМ (см компрессор) в 0.01
   int16_t get_stepFreq(){return _data.stepFreq;}                // Шаг уменьшения инвертора при достижении максимальной температуры, мощности и тока (см компрессор) в 0.01
   int16_t get_stepFreqBoiler(){return _data.stepFreqBoiler;}    // Шаг уменьшения инвертора при достижении максимальной температуры, мощности и тока ГВС в 0.01
   int16_t get_dtTemp(){return _data.dtTemp;}                    // Привышение температуры от уставок (подача) при которой срабатыват защита (уменьшается частота) в сотых градуса
@@ -229,7 +210,6 @@ public:
   boolean	reset_errorFC(ModbusResult *exchange = nullptr);                        // Сброс ошибок инвертора
   boolean	reset_FC();               		      // Сброс состояния связи Modbus
   int16_t	CheckLinkStatus(void);				   // Получить Слово состояния FB, ERR_LINK_FC - ошибка связи
-  int16_t	read_stateFC();                        // Текущее состояние инвертора
   inline int16_t get_state(void) { return state; };
   int16_t	read_tempFC();                         // Температура радиатора
   void		set_nominal_power(void);
@@ -237,8 +217,6 @@ public:
   int16_t	get_target() {return FC_target;}                    // Получить целевую скорость в сотых %
   int8_t	set_target(int16_t x,boolean show, int16_t _min, int16_t _max);// Установить целевую скорость в %, show - выводить сообщение или нет + границы
   uint16_t	freq_to_pct(int16_t hz001);              // 0.01 Гц -> 0.01 % (от maxFreqVacon)
-  uint16_t	get_refPct() { return freq_to_pct(FC_target); } // Записанная уставка в 0.01 %
-  uint16_t	get_ctrlWord() { return last_ctrl; }            // Последнее слово управления (2001)
   int16_t	get_frequency() { return FC_curr_freq; }	// Получить текущую частоту в сотых Гц
   inline uint32_t get_startTime(){return startCompressor;}// Время работы при старте компрессора (Uptime_s)
   int8_t	get_readState();                          // Прочитать (внутренние переменные обновляются) состояние Инвертора, возвращает или ОК или ошибку
@@ -254,10 +232,8 @@ public:
 
 #ifdef FC_ANALOG_CONTROL
   // Аналоговое управление
-  int16_t get_DAC(){return dac;};                  // Получить установленное значеие ЦАП
 #endif
   // Сервис
-  TEST_MODE	get_testMode() {return testMode;}      // Получить текущий режим работы
   void		set_testMode(TEST_MODE t);			   // Установить значение текущий режим работы
   char *	get_note(){return  note;}                // Получить описание
   char *	get_name(){return  name;}                // Получить имя
@@ -294,7 +270,6 @@ public:
   uint16_t nominalCurrent;							// Номинальный ток двигателя (рег. 113) в 0.01 А
   uint8_t  powerHighCnt;							// Подряд идущих чтений мощности выше предела
   uint8_t  currentHighCnt;							// Подряд идущих чтений тока выше предела
-  uint16_t last_ctrl;								// Последнее записанное слово управления (2001)
   
   int16_t  state;									// Чтение: Состояние ПЧ регистр FC_STATUS
   uint32_t unexpectedStopTick{};                  // Момент команды останова при неожиданном вращении
@@ -330,7 +305,7 @@ public:
 	  int16_t stepFreqBoiler;         // Шаг уменьшения инвертора при достижении максимальной температуры, мощности и тока ГВС в 0.01 Гц
 	  int16_t dtTemp;                // Привышение температуры от уставок (подача) при которой срабатыват защита (уменьшается частота) в сотых градуса
 	  int16_t dtTempBoiler;          // Привышение температуры от уставок (подача) при которой срабатыват защита ГВС в сотых градуса
-	  uint16_t setup_flags;             // флаги настройки - см. define FC_SAVED_FLAGS
+	  uint16_t setup_flags;             // Настройки возврата масла (fFC_RetOil) и автосброса сбоя (fAutoResetFault).
 	  int16_t ReturnOilPeriod;			// в FC_TIME_READ
 	  int16_t ReturnOilPerDivHz;		// Уменьшение периода в FC_TIME_READ на каждый Гц
 	  int16_t ReturnOilEEV;				// Изменения позиции ЭРВ

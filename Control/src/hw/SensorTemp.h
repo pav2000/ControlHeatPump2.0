@@ -54,11 +54,9 @@ class sensorIP
     inline boolean get_fUse(){return GETBIT(cfg.flags,fUse);}             // Получить  флаг разрешить использование датчика
     inline boolean get_fRule(){return GETBIT(cfg.flags,fRule);}           // Получить  флаг Правило использования датчика 0 - использование удаленного датчика 1- усреднение с основным
     inline int8_t get_link(){return cfg.link;}                            // Получение номера датчика (из массива датчиков температуры),c которым связан удаленный датчик
-    uint8_t get_num(){return num;}                             // Получение номера датчика, по нему осуществляется идентификация датачика о 0 до MAX_SENSOR_IP-1
     int8_t get_RSSI(){return RSSI;}                            // Получение Уровень сигнала датчика (-дБ)
     uint16_t get_VCC(){return VCC;}                            // Получение Уровень напряжениея питания датчика (мВ)
     uint32_t get_count(){return count;}                        // Получение Кольцевой счетчик пакетов с момента включения контрола
-    uint32_t get_stime(){return stime;}                        // Получение Время получения последнего пакета
     IPAddress get_ip(){return ip;}                             // Адрес датчика
     void set_fUse(boolean b)  {if (b) SETBIT1(cfg.flags,fUse); else SETBIT0(cfg.flags,fUse); };   // Установить флаг использования
     void set_fRule(boolean b) {if (b) SETBIT1(cfg.flags,fRule); else SETBIT0(cfg.flags,fRule);}   // Установить флаг правила
@@ -111,7 +109,6 @@ class sensorTemp : public Sensor
     void     set_address(byte *addr, byte bus);    		// Привязать адрес и номер шины
     uint8_t* get_address(){return cfg.address;}  			// Получить адрес датчика
     inline boolean get_present(){return GETBIT(flags,fPresent);} // Наличие датчика в текущей конфигурации
-    uint8_t get_cfg_flags() { return TempSetup[cfg.number].cfg_flags; } // Вернуть биты конфигурации (наличие, особенности отображения на веб страницах,)
     inline boolean get_fAddress(){ return GETBIT(flags,fAddress); } // Датчик привязан
     uint8_t get_bus(void);									// Шина
     inline boolean get_setup_flag(uint8_t bit){ return GETBIT(cfg.setup_flags, bit); }

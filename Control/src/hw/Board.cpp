@@ -235,7 +235,6 @@ enum {
 };
 #define EFC_ACCESS_MODE_128       0
 #define FLASH_ACCESS_MODE_128    EFC_ACCESS_MODE_128
-#define _EFC0_                   (0x400E0A00U)   // Возможно переопределение имен
 #define EFC                      ((Efc*)EFC0)
 void getIDchip(char *outstr)
 {
