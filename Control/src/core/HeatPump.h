@@ -352,7 +352,6 @@ class HeatPump
     char *get_command_name(TYPE_COMMAND c) { return (char*)hp_commands_names[c < pEND14 ? c : pEND14]; }
     boolean is_next_command_stop();      // в очереди есть STOP/REPEAT: длинные операции пуска прерываются
     boolean takeCommand();               // CommandHP: взять следующую команду из очереди, true - есть что выполнять
-    uint8_t is_pause();					// Возвращает 1, если ТН в паузе
 	inline boolean is_compressor_on() { return dRelay[RCOMP].get_Relay() || dFC.isfOnOff(); }    // Проверка работает ли компрессор
     // Немедленно снимает команду компрессора. Возвращает true, если команда останова принята.
     bool stopForError();
@@ -374,7 +373,6 @@ class HeatPump
     char *StateToStr();                 // Получить состояние ТН в виде строки
     char *StateToStrEN();               // Получить состояние ТН в виде английской строки
     void get_StateModworkStr(char *strReturn);
-    char *TestToStr();                  // Получить режим тестирования
     int8_t save_DumpJournal(boolean f); // Записать состояние теплового насоса в журнал
     // int32_t save(void) - записи в старом формате больше нет, см. Settings.cpp
     int32_t load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM); // Считать настройки из i2c или RAM, на выходе код ошибки (меньше нуля)
@@ -659,7 +657,6 @@ class HeatPump
     BoilerHeatRequest boilerAddHeat(); // Запрос ТЭНа и отложенные действия.
     void finishSalmonella(const char *reason, bool completed); // Завершение с сохранением причины.
     boolean switchBoiler(boolean b);      // Переключение на нагрев бойлера ТН true-бойлер false-отопление/охлаждение
-    boolean checkEVI();                   // Проверка и если надо включение EVI если надо то выключение возвращает состояние реле
     void buildClimateInput(ClimateIn &in, ClimateConsumer consumer); // Общий вход компрессорных режимов.
     MODE_COMP applyClimateOutput(const ClimateIn &in, const ClimateOut &out, ClimateConsumer consumer, const char *caller); // Общее исполнение.
     MODE_COMP UpdateHeat();               // Итерация нагрев  вход true - делаем, false - ТОЛЬКО проверяем выход что сделано или надо сделать

@@ -152,20 +152,6 @@ boolean Nextion::sendCommand(const char* cmd)
 	return true;
 }
 
-boolean Nextion::setComponentValIdx(const char* component, uint8_t idx, int8_t val)
-{
-	check_incoming();
-	NEXTION_PORT.write(component);
-	NEXTION_PORT.print(idx);
-	NEXTION_PORT.write(".val=");
-	NEXTION_PORT.print(val);
-	NEXTION_PORT.write(COMM_END_B);
-	NEXTION_PORT.write(COMM_END_B);
-	NEXTION_PORT.write(COMM_END_B);
-	if(DBG_ON(DBG_NXT)) { journal.jprintf("NXTTX: %s%d=%d\n", component, idx, val); }
-	return !check_incoming();
-}
-
 // cmd with space
 boolean Nextion::sendCommandToComponentIdx(const char* component, const char* cmd, uint8_t idx, int8_t val)
 {

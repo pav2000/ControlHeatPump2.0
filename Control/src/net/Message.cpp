@@ -148,37 +148,6 @@ static boolean mail_has_ctrl(const char *s)
 	return false;
 }
 
-// Записывает настройки уведомлений с адреса adr. Возвращает следующий адрес или код ошибки.
-int32_t Message::save(int32_t adr)
-{
-
-  if (writeEEPROM_I2C(adr, (byte*)&messageSetting, sizeof(messageSetting))) {
-    return ErrorNumber(ErrorCatalog::Code::kSETTINGS_WRITE);
-  }  adr = adr + sizeof(messageSetting);       // записать параметры Уведомлений
-  return adr;
-}
-// Считать настройки из eeprom i2c на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки
-int32_t Message::load(int32_t adr)
-{
-  if (readEEPROM_I2C(adr, (byte*)&messageSetting, sizeof(messageSetting))) {
-    HP.raise_Error(ErrorCatalog::Code::kSETTINGS_READ, nameHeatPump);
-    return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
-  }  adr = adr + sizeof(messageSetting);       // прочитать параметры Уведомлений
-  return adr;
-}
-// Считать настройки из буфера на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки
-int32_t Message::loadFromBuf(int32_t adr, byte *buf)
-{
-  memcpy((byte*)&messageSetting, buf + adr, sizeof(messageSetting)); adr = adr + sizeof(messageSetting);
-  return adr;
-}
-// Рассчитать контрольную сумму для данных на входе входная сумма на выходе новая
-uint16_t Message::get_crc16(uint16_t crc)
-{
-  crc = calc_crc16((unsigned char*)&messageSetting, sizeof(messageSetting), crc); // CRC16 настройки уведомлений
-  return crc;
-}
-
 // ---- ТРАНСПОРТ SMTP ----
 // Все команды и все строки письма завершаются SMTP_CRLF. Общая константа проекта cStrEnd ("\n")
 // здесь неприменима: RFC 5321 требует именно CR+LF, а после закрытия CVE-2023-51764 (SMTP smuggling)

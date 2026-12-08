@@ -880,40 +880,8 @@ boolean devOmronMX2::reset_FC()
     return err == OK;
 }
 
-// Текущее состояние инвертора
-// 
-int16_t devOmronMX2::read_stateFC()
-{
-#ifdef DEMO
-  get_readState();
-  return state;
-#endif
-#ifndef FC_ANALOG_CONTROL    // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
-  state=read_0x03_16(MX2_STATE);  // прочитать состояние
-  if(DBG_ON(DBG_FCW) && GETBIT(flags, fOnOff)) {
-			journal.jprintf_time("FC: %Xh, %.2fHz, %.2fA, %.2fkW\n", state, (float)freqFC/100.0, (float)current/100.0, (float)get_power()/1000.0);}
-  return state;
-#else
-  return 0;
-#endif  
-} 
-
-// Температура радиатора
-int16_t devOmronMX2::read_tempFC()
-{
-#ifdef DEMO
-  return 0;
-#endif
-#ifndef FC_ANALOG_CONTROL    // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
-  return read_0x03_16(MX2_TEMP);
-#else
-  return 0;
-#endif  
-} 
 // Функции общения по Modbus инвертора  Чтение регистров
 #ifndef FC_ANALOG_CONTROL    // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
-    // Чтение отдельного бита в регистр cmd возвращает код ,  ошибка обновляется
-    // Реализовано FC_NUM_READ попыток чтения/записи в инвертор
 // Принимает операцию exchange и возвращает итог повтора. operation — имя для отладки.
 // report включает оценку блокировки, allowBlocked допускает обмен с заблокированным приводом.
 template<class Operation>
@@ -934,14 +902,6 @@ ModbusResult devOmronMX2::retryExchange(const char *operation, Operation exchang
     err = result.Number();
     if(report) check_blockFC(result);
     return result;
-}
-
-// Читает бит cmd, нумерация от единицы. Возвращает значение бита либо false при отказе.
-boolean devOmronMX2::read_0x01_bit(uint16_t cmd)
-{
-    boolean value = false;
-    retryExchange(__FUNCTION__, [&] { return Modbus.readCoil(FC_MODBUS_ADR, cmd - 1, &value); }, true);
-    return value;
 }
 
 // Читает 16-битный регистр cmd с нумерацией от единицы. Возвращает значение или 0 при отказе, причина доступна через exchange, если он задан.

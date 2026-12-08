@@ -310,12 +310,6 @@ int8_t sensorTemp::inc_error(void)
 	return numErrorRead > NUM_READ_TEMP_ERR;
 }
 
-int8_t sensorTemp::get_radio_received_idx()
-{
-	return -1;
-}
-
-
 // ---- Удаленные датчики температуры ----
 #ifdef SENSOR_IP
 // Инициализация датчика

@@ -427,7 +427,6 @@ const uint16_t  defaultPort=80;
 #define HYSTERESIS_BoilerTogetherHeatSt	500	// Гистерезис совместного нагрева бойлера с отоплением в сотых градуса
 #define HYSTERESIS_BoilerTogetherHeatEn	200	// Гистерезис совместного нагрева бойлера с отоплением в сотых градуса
 #define HYSTERESIS_BoilerAddHeat      	300	// Гистерезис нагрева бойлера до температуры догрева, в сотых градуса
-#define HYSTERESIS_HeatFloor		 	30	// Гистерезис раздельного управления реле теплого пола
 #define SALMONELLA_DAY    3              // День когда включается алгоритм обеззараживания воды (Понедельник 1 воскресенье 7)
 #define SALMONELLA_HOUR   1              // Час когда включается алгоритм обеззараживания воды (должно быть 0 минут)
 #define SALMONELLA_TEMP   (70*100)       // Температура которая поддерживается для обеззараживания (сотые градуса)
@@ -561,7 +560,6 @@ STRCONST(cYes, "Да");
 STRCONST(cNo, "Нет");
 STRCONST(cOne, "1");
 STRCONST(cZero, "0");
-STRCONST(cError, "error");
 STRCONST(cInvalid, "invalid");
 STRCONST(cStrEnd, "\n");
 STRCONST(cErrorMutex, "Function %s: %s, mutex is busy\n");   // функция, мютекс
@@ -570,7 +568,6 @@ STRCONST(http_get_str2,  " HTTP/1.0\r\nHost: ");
 STRCONST(http_get_str3,  "\r\nAccept: text/html\r\n\r\n");
 STRCONST(http_key_ok1,  "HTTP/"); // "1.1"
 STRCONST(http_key_ok2,  " 200 OK\r\n");
-const uint8_t save_end_marker[1] = { 0 };
 #define WEBDELIM	"\x7f" // ALT+127 разделитель строки в вебе
 STRCONST(SendMessageTitle,	"Народный контроллер теплового насоса");
 STRCONST(SendSMSTitle, 		"Control");
@@ -1032,7 +1029,6 @@ STRCONST(ADR_SMS_RU,   "sms.ru");
 STRCONST(ADR_SMSC_RU,  "smsc.ru");
 STRCONST(ADR_SMSC_UA,  "smsc.ua");
 STRCONST(ADR_SMSCLUB,  "gate.smsclub.mobi");
-STRCONST(SMS_SERVICE_WEB_SELECT,  "sms.ru:0;smsc.ru:0;smsc.ua:0;smsclub.mobi:0;");
 
 // Константы хладагентов и выбор фреона - в Freon.h: их нужно видеть
 // и в модуле Freon.cpp, который Constant.h включить не может.

@@ -44,7 +44,6 @@ void vServiceHP(void *);
 extern SemaphoreHandle_t xModbusSemaphore;      // Modbus, инвертор и счётчик
 extern SemaphoreHandle_t xWebThreadSemaphore;   // веб-потоки
 extern SemaphoreHandle_t xI2CSemaphore;         // шина I2C
-extern SemaphoreHandle_t xSPISemaphore;         // шина SPI
 
 /*
  * Хендлы задач теплового насоса.

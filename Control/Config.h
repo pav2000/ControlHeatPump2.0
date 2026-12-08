@@ -305,8 +305,6 @@ uint8_t SPI_RATE 	 = 2;	                                              // дел�
 
  // ---- Настройки веб морды ----
  #define CLEAR_CHART_HP_ON                // очистка графиков при страте ТН
- #define WEB_STATUS_SHOW_VERSION	      // Показывать версию в строке статуса (запрос get_status)
- #define WEB_STATUS_SHOW_OVERHEAT    	  // Показывать перегрев в строке статуса (запрос get_status)
  #define CHART_POINT       400            // Максимальное число точек графика //360 - работает, смотрим свободную память!
 
  // ---- СЕТЕВЫЕ НАСТРОЙКИ ----
@@ -828,12 +826,10 @@ const Analog_setup AnalogSetup[ANUMBER] = {
     #define DEFAULT_HOLD_MOTOR     false          // Режим "удержания" шагового двигателя ЭРВ
 	// Корректировки для фреона R410a
   	#define DEF_OHCor_TDIS_TCON			2400		// Разница температура нагнетания - конденсации при 30С, 0 конденсации и перегреве OHCor_OverHeatStart (в сотых)
-	#define DEF_OHCor_TDIS_TCON_Thr 	20		    // Порог, после превышения TDIS_TCON + TDIS_TCON_Thr начинаем менять перегрев (в десятых)
   		#define DEF_OHCor_CONDENSING_30_MUL 57			// Корректировка разницы Нагнетание-Конденсация на кажлые 10 градусов конденсации от 30 (в десятых), зависит от фреона
 	#define DEF_OHCor_EVAPORATING_0_MUL 86			// Корректировка разницы Нагнетание-Конденсация на кажлые -10 градусов кипения от 0 (в десятых), зависит от фреона
 	#define DEF_OHCor_Delay 			300         // Задержка после старта компрессора, сек
   		#define DEF_OHCor_Period 			10		    // Период в циклах ЭРВ, сколько пропустить
-	#define DEF_OHCor_K 				100      	// Коэффициент (/0.001): перегрев += дельта * K
 	#define DEF_OHCor_OverHeatMin 		150    		// Минимальный перегрев (сотые градуса)
 	#define DEF_OHCor_OverHeatMax 		400    		// Максимальный перегрев (сотые градуса)
 	#define DEF_OHCor_OverHeatStart 	300		  	// Начальный перегрев (сотые градуса)

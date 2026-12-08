@@ -153,7 +153,8 @@ bool HeatPump::takeUpdateLock()
 	return false; // SEM-OK: каждый успешный захват уже вернул true вызывающему.
 }
 
-// Выполнить команду по управлению ТН true-команда выполнена
+// Выполняет команды управления ТН из очереди, используя состояние объекта.
+// При завершении возвращает код активной ошибки.
 int8_t HeatPump::runCommand()
 {
 	while(1) {
@@ -162,7 +163,7 @@ int8_t HeatPump::runCommand()
 
 		switch(command)
 		{
-		case pEMPTY:  return true; break;     // 0 Команд нет
+		case pEMPTY:  return true;     // 0 Команд нет
 		case pSTART:                          // 1 Пуск теплового насоса
 #ifdef EEV_DEF
 			if(!waitEEVService()) break;
@@ -243,23 +244,18 @@ int8_t HeatPump::runCommand()
 	return activeError.code;
 }
 
-// Возвращает 1, если ТН в паузе
-uint8_t HeatPump::is_pause()
-{
-	return ((get_State() == pWORK_HP && (get_modWork() == pOFF || !is_compressor_on())) || get_State() == pWAIT_HP);
-}
-
 // ---- Строковые функции ----
 const char *strRusPause={"Пауза"};
 const char *strEngPause={"Pause"};
-// Получить строку состояния ТН в виде строки
+// Возвращает русскую строку состояния по текущему режиму и состоянию ТН.
+// Состояние и настройки ТН остаются прежними.
 char *HeatPump::StateToStr()
 {
 	switch ((int)get_State())  //TYPE_STATE_HP
 	{
-	case pOFF_HP:     return (char*)(!deferredStart.pending ? "Выключен" : "Перезапуск...");  break;   // 0 ТН выключен или Перезапуск
-	case pSTARTING_HP:return (char*)"Пуск...";   break;         // 1 Стартует
-	case pSTOPING_HP: return (char*)"Останов...";break;         // 2 Останавливается
+	case pOFF_HP:     return (char*)(!deferredStart.pending ? "Выключен" : "Перезапуск...");   // 0 ТН выключен или Перезапуск
+	case pSTARTING_HP:return (char*)"Пуск...";         // 1 Стартует
+	case pSTOPING_HP: return (char*)"Останов...";         // 2 Останавливается
 	case pWORK_HP:                                              // 3 Работает
 		if(!is_compressor_on()) {
 			if(get_modWork() == pHEAT) return (char*)"Ожид. Нагр.";         // Включить отопление
@@ -280,14 +276,15 @@ char *HeatPump::StateToStr()
 	return (char*)"...."; 							        // 6 - Эта ошибка возникать не должна!
 }
 
-// Получить строку состояния ТН в виде строки АНГЛИЙСКИЕ буквы
+// Возвращает английскую строку состояния по текущему режиму и состоянию ТН.
+// Состояние и настройки ТН остаются прежними.
 char *HeatPump::StateToStrEN()
 {
 	switch ((int)get_State())  //TYPE_STATE_HP
 	{
-	case pOFF_HP:     return (char*)(!deferredStart.pending ? "Off" : "Restart...");  break;   // 0 ТН выключен или Перезапуск
-	case pSTARTING_HP:return (char*)"Start...";   break;         // 1 Стартует
-	case pSTOPING_HP: return (char*)"Stop...";    break;         // 2 Останавливается
+	case pOFF_HP:     return (char*)(!deferredStart.pending ? "Off" : "Restart...");   // 0 ТН выключен или Перезапуск
+	case pSTARTING_HP:return (char*)"Start...";         // 1 Стартует
+	case pSTOPING_HP: return (char*)"Stop...";         // 2 Останавливается
 	case pWORK_HP:                                               // 3 Работает
 		if(!is_compressor_on()) {
 			if(get_modWork() == pHEAT)   return (char*)"Wait Heat";         // Включить отопление
@@ -302,8 +299,8 @@ char *HeatPump::StateToStrEN()
 			if(get_modWork() & pDEFROST) return (char*)"Defrost";
 			return (char*)"...";
 		}
-	case pWAIT_HP:    return (char*)"Wait";  break;         // 4 Ожидание
-	case pERROR_HP:   return (char*)"Error"; break;       // 5 Ошибка ТН
+	case pWAIT_HP:    return (char*)"Wait";         // 4 Ожидание
+	case pERROR_HP:   return (char*)"Error";       // 5 Ошибка ТН
 	}
 	return (char*)"Status ?"; 							   // 6 - Эта ошибка возникать не должна!
 }
@@ -327,18 +324,6 @@ void HeatPump::get_StateModworkStr(char *strReturn)
 	}
 }
 
-// получить режим тестирования
-char * HeatPump::TestToStr()
-{
- switch ((int)get_testMode())
-             {
-              case NORMAL:    return (char*)"NORMAL";    break;
-              case SAFE_TEST: return (char*)"SAFE_TEST"; break;
-              case TEST:      return (char*)"TEST";      break;
-              case HARD_TEST: return (char*)"HARD_TEST"; break;
-              default:        return (char*)cError;     break;    
-             }    
-}
 // Записать состояние теплового насоса в журнал
 // Параметр на входе true - вывод в журнал и консоль false - консоль
 int8_t HeatPump::save_DumpJournal(boolean f)

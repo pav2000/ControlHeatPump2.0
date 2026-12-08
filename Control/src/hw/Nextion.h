@@ -33,7 +33,6 @@ public:
   boolean sendCommand(const char* cmd);
   boolean setComponentText(const char* component, char* txt);
   boolean setComponentIdxText(const char* component, uint8_t idx, char* txt);
-  boolean setComponentValIdx(const char* component, uint8_t idx, int8_t val);
   boolean sendCommandToComponentIdx(const char* component, const char* cmd, uint8_t idx, int8_t val);
   void    set_dim(uint8_t dim);					// Установить яркость экрана
   void    Encode_UTF8_to_ISO8859_5(char* outstr, const char* instr, uint16_t outstrsize);
@@ -46,7 +45,6 @@ private:
   uint8_t  Page1flags;
   uint8_t  flags;
   uint8_t  input_delay;							// Delay for * NEXTION_READ ms
-  void    getTargetTemp(char *rstr);			// Получить целевую температуру
   void    updateMainPage();
   void    updateNetworkPage();
   void    updateSystemPage();

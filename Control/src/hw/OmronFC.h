@@ -231,9 +231,7 @@ public:
   char * get_infoFC(char *bufn);                   // Получить информацию о инверторе
   boolean reset_errorFC();                         // Сброс ошибок инвертора
   boolean reset_FC();                              // Сброс инвертора через Modbus
-  int16_t read_stateFC();                          // Текущее состояние инвертора
   inline int16_t get_state(void) { return state; };
-  int16_t read_tempFC();                           // Температура радиатора
    
   int16_t get_frequency() { return freqFC; }       // Получить текущую частоту в 0.01 Гц
   uint32_t get_startTime(){return startCompressor;}// Время работы при старте компрессора (Uptime_s)
@@ -333,7 +331,6 @@ private:
   uint32_t read_0x03_32(uint16_t cmd, ModbusResult *exchange = nullptr);                // Функция Modbus 0х03 прочитать 4 байта
   int16_t  read_0x03_error(uint16_t cmd);             // Функция Modbus 0х03 описание ошибки num
   int8_t   write_0x05_bit(uint16_t cmd, boolean f, ModbusResult *exchange = nullptr);   // Запись отдельного бита в регистр cmd возвращает код ошибки
-  boolean  read_0x01_bit(uint16_t cmd);               // Чтение отдельного бита в регистр cmd возвращает код ошибки
   int8_t   write_0x06_16(uint16_t cmd, uint16_t data, ModbusResult *exchange = nullptr);// Запись данных (2 байта) в регистр cmd возвращает код ошибки
   int8_t   progReg16(uint16_t adrReg, char* nameReg, uint16_t valReg); // Программирование отдельного регистра инвертора c записью в журнал результатов
   int8_t   progReg32(uint16_t adrReg, char* nameReg, uint32_t valReg); // Программирование двух регистров инвертора c записью в журнал результатов

@@ -147,11 +147,7 @@ class Message
      void api_dns_sms()  { dnsUpadateSMS = true; }
      const char *api_ret() { return busy() ? "wait response" : retTest; }   // ответ на тестовое письмо или SMS
      uint16_t get_save_size(void) { return sizeof(messageSetting); } // Размер структуры сохранения
-     int32_t save(int32_t adr);                                             // Записать настройки в eeprom i2c на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки
-     int32_t load(int32_t adr);                                             // Считать настройки из eeprom i2c на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки 
-     int32_t loadFromBuf(int32_t adr, byte *buf);                           // Считать настройки из буфера на входе адрес с какого, на выходе конечный адрес, число меньше 0 это код ошибки 
-     uint16_t get_crc16(uint16_t crc);                                      // Рассчитать контрольную сумму для данных на входе входная сумма на выходе новая
-            
+
    private:
     EthernetClient clientMessage;                                            // Клиент для отправки уведомлений
     boolean dnsUpadateSMS;                                                   // Флаг необходимости обновления через dns IP адреса для смс

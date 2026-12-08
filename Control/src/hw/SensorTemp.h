@@ -117,7 +117,6 @@ class sensorTemp : public Sensor
     inline boolean get_setup_flag(uint8_t bit){ return GETBIT(cfg.setup_flags, bit); }
     inline uint8_t get_setup_flags(void){ return cfg.setup_flags; }
     inline void set_setup_flag(uint8_t bit, uint8_t value){ cfg.setup_flags = (cfg.setup_flags & ~(1<<bit)) | ((value!=0)<<bit); }
-    int8_t   get_radio_received_idx();					// Индекс массива полученных данных
     uint32_t get_sumErrorRead(){return sumErrorRead;}   // Получить число ошибок чтения датчика с момента сброса НК
     void     Reset_Errors() { sumErrorRead = 0; }		// Сброс счетчика ошибок
     uint8_t *get_save_addr(void) { return (uint8_t *)&cfg; } // Адрес структуры сохранения

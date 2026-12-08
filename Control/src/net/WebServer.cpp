@@ -44,7 +44,6 @@
 #define HTTP_API       7      // Запрос нового API: GET /api/<глагол>?...
 
 
-extern "C" void TaskGetRunTimeStats(void);
 extern void  get_txtSettings(uint8_t thread);
 extern void  get_txtJournal(uint8_t thread);
 extern void  get_datTest(uint8_t thread);
@@ -60,7 +59,6 @@ const char *noteRemarkTest[] = {"Тестирование отключено, о
                                        "Значения датчиков берутся из полей 'Тест', все исполнительные устройства работают. Внимание! Может быть поврежден компрессор!"};
                                
                                
-const char* file_types[] = {"text/html", "image/x-icon", "text/css", "application/javascript", "image/jpeg", "image/png", "image/gif", "text/plain", "text/ajax"};
 
 const char header_Authorization_1[] = "Authorization: Basic ";
 const char header_Authorization_2[] = "&&!Z";
@@ -82,7 +80,6 @@ static void sendUnauthorized(uint8_t thread, int8_t sock, bool badPassword)
 	}
 	sendConstRTOS(thread, strncmp((char*)Socket[thread].inBuf, "GET /api/", 9) == 0 ? pageUnauthorizedApi : pageUnauthorized);
 }
-const char* NO_STAT               = {"Statistics are not supported in the firmware"};
 
 const char *postRet[]            = {"Настройки из файла восстановлены\r\n\r\n",                           //  Ответы на пост запросы
 									"Ошибка восстановления настроек из файла (см. журнал)\r\n\r\n",
