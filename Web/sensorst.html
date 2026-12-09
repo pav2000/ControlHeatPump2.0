@@ -9,20 +9,18 @@
 <script src="settings.js"></script>
 <script>
 // Датчики температуры: список устройств - из /api/meta?g=temp (devs), на каждый датчик - значение проводного датчика (raw), пределы, поправка (err),
-// тестовое значение (test), флаги flag4..5 («средняя для TIN», «минимальная для TIN»), счётчик (esum) и код ошибки (ecode).
+// тестовое значение (test), счётчик (esum) и код ошибки (ecode).
 // Флаг flag6 («тёплый пол», реле RPUMPFL) убран из прошивки при чистке (cd50217) и здесь не показывается.
 // Столбец «Шина» убран: шина всегда одна (решение владельца).
 urlupdate = 2000;
 
 function row(T) {
 	var t = T.toLowerCase(), k = function(a) { return 'temp.' + T + '.' + a; };
-	var tg = function(n, label) { return '<label class="tg" title="' + (n == 4 ? 'Средняя температура TIN' : 'Минимальная температура TIN') + '"><input type="checkbox" id="' + stKid(k('flag' + n)) + '" data-k="' + k('flag' + n) + '"><span>' + label + '</span></label>'; };
 	return '<tr id="r-' + t + '"><td class="n">' + T + '<span class="d">' + stCell(k('note'), {k: 'ro', init: ''}) + '</span></td>' +
 		'<td class="num"><b class="big" id="v-' + t + '">–</b></td>' +
 		'<td class="num" style="color:var(--mute)">' + stCell(k('min'), {k: 'ro', init: ''}) + ' … ' + stCell(k('max'), {k: 'ro', init: ''}) + '</td>' +
 		'<td>' + stCell(k('err'), {step: 0.01, dec: 2, u: '°'}) + '</td>' +
 		'<td>' + stCell(k('test'), {step: 0.01, dec: 2, u: '°'}) + '</td>' +
-		'<td>' + tg(4, 'ср') + tg(5, 'мин') + '</td>' +
 		'<td class="num" id="es-' + t + '">–</td><td id="code-' + t + '">–</td></tr>';
 }
 
@@ -90,9 +88,8 @@ window.onload = function() {
 	<section class="card c12">
 		<h3>Датчики температуры <span class="r row" style="gap:12px;color:var(--mute);font-weight:600">шина OneWire: <span id="onewirepin" style="color:var(--ink)">–</span> <button class="btn2" style="padding:6px 12px" onclick="resetErrors()">Сброс ошибок</button></span></h3>
 		<div class="scrollx"><table class="t"><thead><tr><th>Датчик</th><th>Значение</th><th>Допустимо</th><th>Поправка</th><th>Тест</th>
-			<th>TIN: средн / мин<span class="hint" tabindex="0" data-tip="Для TIN усреднение и/или выбор минимальной температуры по всем датчикам с флагами. TIN должен быть не привязан к проводному датчику, иначе не работает.">i</span></th>
 			<th>Ошибок</th><th>Код ошибки</th></tr></thead><tbody id="rows"></tbody></table></div>
-		<div class="fnote"><b>1.</b> Для TIN усреднение и/или выбор минимальной температуры по всем датчикам с флагами. TIN должен быть не привязан к проводному датчику, иначе не работает. Датчики, не привязанные к шине, показаны серыми.</div>
+		<div class="fnote">Датчики, не привязанные к шине, показаны серыми.</div>
 	</section>
 	<section class="card c12" id="remote" hidden>
 		<h3>Удалённые датчики <span class="r" style="color:var(--mute)">радиодатчики по IP</span></h3>

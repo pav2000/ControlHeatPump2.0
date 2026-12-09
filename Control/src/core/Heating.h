@@ -90,7 +90,6 @@ struct HeatingInput {
     int16_t hysteresis = 0; // Общий гистерезис активного отопительного профиля.
     int16_t feed = 0; // Подача, сотые °C.
     int16_t limit = 0; // Максимум подачи профиля.
-    uint32_t contributors = 0; // Состав вычисленного TIN.
     uint8_t source = 0; // Происхождение выбранной температуры.
     uint32_t feedSequence = 0; // Номер завершённого температурного цикла.
     uint32_t now = 0; // Время оценки, миллисекунды.
@@ -111,7 +110,6 @@ struct HeatingControlState {
     bool flowPending = false; // Идёт пусковая перепроверка.
     HeatingMode mode = HeatingMode::None; // Режим запомненного запроса.
     int16_t threshold = 0, hysteresis = 0; // Порог и гистерезис запомненного запроса.
-    uint32_t contributors = 0; // Состав TIN запомненного запроса.
     uint8_t source = 0; // Происхождение температуры запомненного запроса.
     uint32_t feedSequence = 0; // Последний оценённый цикл подачи.
     uint32_t flowSince = 0; // Начало плохого пускового результата расхода.
@@ -121,9 +119,9 @@ struct HeatingControlState {
     // Принимает актуальный вход; обновляет независимые памяти и возвращает запрос/допуск/аварию.
     // IO, задержек и регистрации ошибок нет; границы температур сохраняют отдельные строгие правила.
     HeatingResult evaluate(const HeatingInput &in) {
-        if(!initialized || mode != in.mode || threshold != in.threshold || hysteresis != in.hysteresis || contributors != in.contributors || source != in.source)
+        if(!initialized || mode != in.mode || threshold != in.threshold || hysteresis != in.hysteresis || source != in.source)
             request = false;
-        initialized = true; mode = in.mode; threshold = in.threshold; hysteresis = in.hysteresis; contributors = in.contributors; source = in.source;
+        initialized = true; mode = in.mode; threshold = in.threshold; hysteresis = in.hysteresis; source = in.source;
         if(!in.enabled || !in.thermal || !in.selectedValid || in.mode == HeatingMode::None) request = false;
         else if(in.temperature < int32_t(in.threshold) - in.hysteresis) request = true;
         else if(in.temperature > in.threshold) request = false;

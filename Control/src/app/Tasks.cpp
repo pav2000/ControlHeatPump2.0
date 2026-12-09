@@ -31,7 +31,7 @@ static void vReadSensor_delay1ms(int32_t ms);
 static void publishSensorCycle(CircuitMeasurements<TNUMBER> &circuitNext)
 {
 	// Сканирование/ошибка Prepare не подтверждают провод. Независимый IP
-	// разрешён по своему сроку; сохранённый TIN не становится новым отсчётом.
+	// разрешён в пределах срока свежести.
 	for(unsigned n = 0; n < TNUMBER; ++n) {
 		if(OW_scan_flags || !circuitNext.temperature[n].valid) {
 			const bool ever = circuitNext.temperature[n].ever;
@@ -40,20 +40,6 @@ static void publishSensorCycle(CircuitMeasurements<TNUMBER> &circuitNext)
 			circuitNext.temperature[n] = t;
 			circuitNext.temperature[n].observed = GetTickCount();
 		}
-	}
-	bool average[TNUMBER], minimum[TNUMBER];
-	bool derived = false;
-	for(unsigned n = 0; n < TNUMBER; ++n) {
-		// TIN не может подтверждать сам себя значением предыдущего цикла.
-		average[n] = n != TIN && HP.sTemp[n].get_setup_flag(fTEMP_as_TIN_average);
-		minimum[n] = n != TIN && HP.sTemp[n].get_setup_flag(fTEMP_as_TIN_min);
-		derived |= average[n] || minimum[n];
-	}
-	if(derived) {
-		const bool ever = circuitNext.temperature[TIN].ever;
-		circuitNext.temperature[TIN] = CircuitIndoor(circuitNext.temperature, average, minimum);
-		circuitNext.temperature[TIN].ever |= ever;
-		circuitNext.temperature[TIN].observed = GetTickCount();
 	}
 	circuitNext.measurementConsistent &= ClimateMeasurementsCurrent(circuitNext.measurementContext);
 	HP.publishCircuitMeasurements(circuitNext);
@@ -150,7 +136,6 @@ void vReadSensor(void *)
 		vReadSensor_delay1ms(cDELAY_DS1820 - (int32_t)(GetTickCount() - ttime)); 	// Ожидать время преобразования
 
 		if(OW_scan_flags == 0) {
-			uint8_t flags = 0;
 			for(i = 0; i < TNUMBER; i++) {                                   // Прочитать данные с температурных датчиков
 				if((prtemp & (1<<HP.sTemp[i].get_bus())) == 0) {
 					bool accepted = false;
@@ -162,29 +147,9 @@ void vReadSensor(void *)
 					circuitNext.temperature[i] = HP.sTemp[i].circuitTemperature(accepted, result == OK);
 					circuitNext.temperature[i].ever |= ever;
 					circuitNext.temperature[i].observed = GetTickCount();
-					if(result == OK) flags |= HP.sTemp[i].get_setup_flags();
 				}
 				_delay(1);     												// пауза
 			}
-			int32_t temp;
-			if(GETBIT(flags, fTEMP_as_TIN_average)) { // Расчет средних датчиков для TIN
-				temp = 0;
-				uint8_t cnt = 0;
-				for(i = 0; i < TNUMBER; i++) {
-					if(HP.sTemp[i].get_setup_flag(fTEMP_as_TIN_average) && HP.sTemp[i].get_Temp() != STARTTEMP) {
-						temp += HP.sTemp[i].get_Temp();
-						cnt++;
-					}
-				}
-				if(cnt) temp /= cnt; else temp = STARTTEMP;
-			} else temp = STARTTEMP;
-			int16_t temp2 = temp;
-			if(GETBIT(flags, fTEMP_as_TIN_min)) { // Выбор минимальной температуры для TIN
-				for(i = 0; i < TNUMBER; i++) {
-					if(HP.sTemp[i].get_setup_flag(fTEMP_as_TIN_min) && temp2 > HP.sTemp[i].get_Temp()) temp2 = HP.sTemp[i].get_Temp();
-				}
-			}
-			if(temp2 != STARTTEMP) HP.sTemp[TIN].set_Temp(temp2);
 		}
 
 		publishSensorCycle(circuitNext);

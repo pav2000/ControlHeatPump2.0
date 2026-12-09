@@ -58,28 +58,15 @@ HeatingResult HeatPump::evaluateHeating()
     const auto &m = circuitMeasurements;
     const bool cycle = CircuitFresh(m.published, now, m.completed, 2 * TIME_READ_SENSOR) &&
                        m.measurementConsistent && ClimateMeasurementsCurrent(m.measurementContext);
-    // Принимает роль температуры и проверяет качество/возраст её реальных источников.
+    // Принимает роль температуры и проверяет её качество, свежесть IP и состояние сканирования шины.
     // Возвращает пригодность без IO; независимый IP не запрещается сканированием провода.
     const auto usable = [&](unsigned index) -> bool {
         const auto &t = m.temperature[index];
         if(!cycle || !t.valid || !t.ever || !sTemp[index].get_present()) return false;
         if((t.source == CS_IP || t.source == CS_AVERAGE) &&
            (uint64_t(t.sourceAgeSeconds) * 1000 + uint32_t(now - t.observed) > UPDATE_IP * 1000UL)) return false;
-        // Принимает источник; возвращает готовность провода после сканирования.
-        // IP и явная подстановка не зависят от проводной шины, IO отсутствует.
-        const auto wireReady = [&](const CircuitTemperature &v) -> bool {
-            return v.source == CS_IP || v.source == CS_TEST ||
-                   (!OW_scan_flags && (!heatingScanSeen || m.sequence != heatingScanSequence));
-        };
-        if(t.source != CS_DERIVED) return wireReady(t);
-        if(!t.contributors) return false;
-        for(unsigned n = 0; n < TNUMBER; ++n) if(t.contributors & (uint32_t(1) << n)) {
-            const auto &v = m.temperature[n];
-            if(!v.valid || !wireReady(v)) return false;
-            if((v.source == CS_IP || v.source == CS_AVERAGE) &&
-               uint64_t(v.sourceAgeSeconds) * 1000 + uint32_t(now - v.observed) > UPDATE_IP * 1000UL) return false;
-        }
-        return true;
+        return t.source == CS_IP || t.source == CS_TEST ||
+               (!OW_scan_flags && (!heatingScanSeen || m.sequence != heatingScanSequence));
     };
     HeatingInput in;
     in.now = now; in.retry = TIME_READ_SENSOR;
@@ -90,7 +77,6 @@ HeatingResult HeatPump::evaluateHeating()
     const unsigned selected = in.mode == HeatingMode::Bivalent ? TOUT : TIN;
     in.temperature = m.temperature[selected].value;
     in.selectedValid = usable(selected);
-    in.contributors = m.temperature[selected].contributors;
     in.source = m.temperature[selected].source;
     in.outputOn = dRelay[RHEAT].get_Relay();
     const HeatingReason general = heatingGeneralReason();

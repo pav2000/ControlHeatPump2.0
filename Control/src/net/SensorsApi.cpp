@@ -289,7 +289,7 @@ const ApiGroup ApiGrpInput = { "input", apiInputTab, sizeof(apiInputTab) / sizeo
 // Приём данных от самих удалённых датчиков (set_sensorIP) - отдельный путь в
 // WebApiGet.cpp, формат прежний.
 // ---------------------------------------------------------------------------
-enum { T_VALUE = 1, T_RAW, T_MIN, T_MAX, T_ERR, T_TEST, T_ECODE, T_ESUM, T_PRESENT, T_NOTE, T_ADDR, T_BUS, T_F1, T_F2, T_F3, T_F4, T_F5 };
+enum { T_VALUE = 1, T_RAW, T_MIN, T_MAX, T_ERR, T_TEST, T_ECODE, T_ESUM, T_PRESENT, T_NOTE, T_ADDR, T_BUS, T_F1, T_F2, T_F3 };
 #define TA(nm, fl, kind, hk) { nm, 0, 0, 0, 0, 100, PT_CALL, fl, kind, hk, 0 }
 // Ключи, форматы и ограничения параметров температурных датчиков.
 static const ApiParam apiTempTab[] = {
@@ -308,8 +308,6 @@ static const ApiParam apiTempTab[] = {
 	TA("flag1",   0,     MK_BOOL, T_F1),        // игнорировать ошибки датчика
 	TA("flag2",   0,     MK_BOOL, T_F2),        // не логировать ошибки
 	TA("flag3",   0,     MK_BOOL, T_F3),        // игнорировать ошибки CRC
-	TA("flag4",   0,     MK_BOOL, T_F4),        // участвует в средней температуре TIN
-	TA("flag5",   0,     MK_BOOL, T_F5),        // участвует в минимальной температуре TIN
 };
 // Возвращает число датчиков температуры из конфигурации.
 // Аргументов нет, состояние контроллера не меняется.
@@ -342,7 +340,7 @@ static int api_get_temp(uint8_t hook, uint8_t dev, ApiOut *o)
 	case T_NOTE:    api_put_str(o, s.get_note()); break;
 	case T_ADDR:    if(!s.get_fAddress()) api_put(o, "null"); else api_put_str(o, addressToHex(s.get_address())); break;
 	case T_BUS:     if(!s.get_fAddress()) api_put(o, "null"); else api_put_int(o, s.get_bus() + 1); break;
-	case T_F1: case T_F2: case T_F3: case T_F4: case T_F5:
+	case T_F1: case T_F2: case T_F3:
 		api_put(o, s.get_setup_flag(hook - T_F1 + fTEMP_ignory_errors) ? "true" : "false"); break;
 	default: return AE_FAIL;
 	}
@@ -354,7 +352,7 @@ static int api_set_temp(uint8_t hook, uint8_t dev, const char *val)
 {
 	sensorTemp &s = HP.sTemp[dev];
 	float x = my_atof(val);
-	if(hook >= T_F1 && hook <= T_F5) {
+	if(hook >= T_F1 && hook <= T_F3) {
 		if(!strcmp(val, "1") || !strcmp(val, "true")) s.set_setup_flag(hook - T_F1 + fTEMP_ignory_errors, 1);
 		else if(!strcmp(val, "0") || !strcmp(val, "false")) s.set_setup_flag(hook - T_F1 + fTEMP_ignory_errors, 0);
 		else return AE_BAD_VALUE;

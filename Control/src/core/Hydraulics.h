@@ -30,8 +30,7 @@ enum CircuitSource : uint8_t {
     CS_IP,      // Удалённый отсчёт.
     CS_AVERAGE, // Среднее провода и IP.
     CS_HELD,    // Удержанное непригодное IP-значение.
-    CS_TEST,    // Явная подстановка DEMO/теста.
-    CS_DERIVED  // Температура, вычисленная из участников.
+    CS_TEST     // Явная подстановка DEMO/теста.
 };
 // Значение, происхождение и качество отдельной температуры.
 struct CircuitTemperature {
@@ -40,8 +39,7 @@ struct CircuitTemperature {
     bool valid = false;       // принят в данном завершённом цикле
     bool ever = false;        // был хотя бы один пригодный результат
     uint32_t observed = 0; // Время оценки канала в завершённом цикле, мс.
-    uint32_t sourceAgeSeconds = 0; // Возраст исходного IP при оценке, с; для среднего — старшего участника.
-    uint32_t contributors = 0; // состав вычисляемого TIN, не числовое значение
+    uint32_t sourceAgeSeconds = 0; // Возраст удалённого показания при оценке, с.
 };
 
 // sensor_usable отвечает за настроенность; эти правила — за качество отсчёта.
@@ -59,32 +57,6 @@ inline CircuitTemperature CircuitPick(const SensorPickIn &in, bool present,
     if(source == SPK_WIRE && simulated) t.source = CS_TEST;
     t.ever = t.valid;
     return t;
-}
-// Принимает строгие температуры и маски среднего/минимума, без TIN среди участников.
-// Возвращает TIN, состав и максимальный возраст IP: среднее, затем минимум; IO не выполняет.
-template<unsigned N> inline CircuitTemperature CircuitIndoor(
-    const CircuitTemperature (&t)[N], const bool (&average)[N], const bool (&minimum)[N])
-{
-    static_assert(N <= 32, "contributors mask too small");
-    CircuitTemperature out;
-    out.source = CS_DERIVED;
-    int32_t sum = 0;
-    unsigned count = 0;
-    for(unsigned n = 0; n < N; ++n) if(average[n] && t[n].valid) {
-        if(t[n].sourceAgeSeconds > out.sourceAgeSeconds) out.sourceAgeSeconds = t[n].sourceAgeSeconds;
-        sum += t[n].value;
-        ++count;
-        out.contributors |= uint32_t(1) << n;
-    }
-    if(count) { out.value = sum / count; out.valid = true; }
-    for(unsigned n = 0; n < N; ++n) if(minimum[n] && t[n].valid) {
-        if(t[n].sourceAgeSeconds > out.sourceAgeSeconds) out.sourceAgeSeconds = t[n].sourceAgeSeconds;
-        if(!out.valid || t[n].value < out.value) out.value = t[n].value;
-        out.valid = true;
-        out.contributors |= uint32_t(1) << n;
-    }
-    out.ever = out.valid;
-    return out;
 }
 inline bool CircuitFresh(bool published, uint32_t now, uint32_t completed, uint32_t maxAge)
 {

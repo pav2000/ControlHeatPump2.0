@@ -31,9 +31,8 @@ enum TEMP_SETUP_FLAGS { // bit #
 	fTEMP_ignory_errors = 2,// 2: игнорировать ошибки датчика - не будет останавливаться ТН
 	fTEMP_dont_log_errors,	// 3: не логировать ошибки
 	fTEMP_ignory_CRC,		// 4: Ошибки CRC игнорируются - неверные показания отбрасываются через GAP_TEMP_VAL_CRC
-	fTEMP_as_TIN_average,	// 5: Используется для расчета TIN в качестве средней температуры, между всеми датчиками с таким флагом
-	fTEMP_as_TIN_min,		// 6: Используется для расчета TIN в качестве минимальной температуры, между всеми датчиками с таким и "average" флагами
-	fTEMP_HeatFloor			// 7: Используется для управления реле теплого пола (RPUMPFL), если температура любого датчика с этим флагом меньше целевой - реле вкл, иначе - реле выкл.
+	// Биты 5 и 6 зарезервированы в записи настроек датчика.
+	fTEMP_HeatFloor = 7			// 7: Используется для управления реле теплого пола (RPUMPFL), если температура любого датчика с этим флагом меньше целевой - реле вкл, иначе - реле выкл.
 };
 #define fDS2482_bus_mask	3
 
@@ -102,7 +101,6 @@ class sensorTemp : public Sensor
     int16_t  get_Temp();                                // Получить значение температуры датчика с учетом удаленных датчиков!!! - это то что используется
     void     WatchIP();                                 // Раз в цикл чтения: запись в журнал при потере и возвращении удалённого датчика (SensorPick.h)
     int16_t  get_rawTemp();                             // Получить значение температуры ПРОВОДНОГО датчика
-    void	 set_Temp(int16_t t) { Temp = t; } 			// Установить температуру датчика
     int16_t  get_testTemp(){return cfg.testTemp;}           // Получить значение температуры датчика - в режиме теста
     int8_t   set_testTemp(int16_t t);                   // Установить значение температуры датчика - в режиме теста
     
@@ -112,7 +110,6 @@ class sensorTemp : public Sensor
     inline boolean get_fAddress(){ return GETBIT(flags,fAddress); } // Датчик привязан
     uint8_t get_bus(void);									// Шина
     inline boolean get_setup_flag(uint8_t bit){ return GETBIT(cfg.setup_flags, bit); }
-    inline uint8_t get_setup_flags(void){ return cfg.setup_flags; }
     inline void set_setup_flag(uint8_t bit, uint8_t value){ cfg.setup_flags = (cfg.setup_flags & ~(1<<bit)) | ((value!=0)<<bit); }
     uint32_t get_sumErrorRead(){return sumErrorRead;}   // Получить число ошибок чтения датчика с момента сброса НК
     void     Reset_Errors() { sumErrorRead = 0; }		// Сброс счетчика ошибок
