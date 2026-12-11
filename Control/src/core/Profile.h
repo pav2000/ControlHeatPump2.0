@@ -57,7 +57,6 @@ class Profile                         // Класс профиль
     void     api_table(ApiOut *o);                          // таблица слотов для веб-API: JSON-массив объектов
     void     api_slot_get(uint8_t num, uint8_t what, ApiOut *o); // what: 1 имя, 2 описание, 3 признак «в списке» (текущий профиль - живые данные)
     int8_t   copy_slot(int8_t src, int8_t dst);             // копия слота src в слот dst; в текущий профиль нельзя
-    int16_t save(int8_t num);                               // Записать профайл в еепром под номерм num
     int32_t load(int8_t num);                               // загрузить профайл num из еепром память
     int8_t  loadFromBuf(int32_t adr,byte *buf);             // Считать настройки из буфера на входе адрес с какого, на выходе код ошибки (меньше нуля)
     // convert_to_new_version удалена: чтение старых эпох теперь в cache_load_legacy

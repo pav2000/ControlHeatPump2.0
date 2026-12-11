@@ -44,12 +44,6 @@ Scheduler::Scheduler() {
 	}
 }
 
-// Получить описание
-const char* Scheduler::get_note(void)
-{
-	return sch_data.Flags & (1<<bScheduler_active) ? " активно" : " выключено";
-}
-
 // Возвращает указатель на запись календаря в TimeTable по его номеру
 uint16_t Scheduler::Timetable_ptr(uint8_t num)
 {
