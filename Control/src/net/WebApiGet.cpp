@@ -633,7 +633,7 @@ extern const ApiGroup ApiGrpEev;
 #endif     // у классов-владельцев
 
 // ---- группа sys: служебные данные для страниц системы ----
-enum { Y_SOCKETS = 1, Y_WEBSOCKS, Y_SOCKRES, Y_OWPIN, Y_LSTATS, Y_LHIST, Y_FREERAM, Y_INFO, Y_CONST, Y_CONST1, Y_WDT, Y_TASKS, Y_LHISTOLD, Y_WEBSTAT, Y_SPI,
+enum { Y_SOCKETS = 1, Y_WEBSOCKS, Y_SOCKRES, Y_OWPIN, Y_LSTATS, Y_LHIST, Y_FREERAM, Y_INFO, Y_CONST, Y_CONST1, Y_WDT, Y_TASKS, Y_LHISTOLD, Y_WEBSTAT, Y_SPI, Y_STORAGE,
 };
 static const ApiParam apiSysTab[] = {
 	{ "sockets",    0, 0, 0, 0, 1, PT_CALL, PF_RO | PF_AR, MK_TABLE, Y_SOCKETS, 0 },    // состояние сокетов сетевого чипа
@@ -652,6 +652,7 @@ static const ApiParam apiSysTab[] = {
 	{ "tasks",  0, 0, 0, 0, 1, PT_CALL, PF_RO | PF_AR, MK_TEXT, Y_TASKS,  0 },     // задачи FreeRTOS, по строке на задачу
 	{ "webstat", 0, 0, 0, 0, 1, PT_CALL, PF_RO,         MK_TABLE, Y_WEBSTAT, 0 },    // метрики веб-сервера (WebShared.h), обнуляются действием reset.webstat
 	{ "spi",     0, 0, 0, 0, 1, PT_CALL, PF_RO,         MK_TABLE, Y_SPI,     0 },    // шина SPI: устройства, частоты, счётчики (вкладка «SPI&Web»), сброс - reset.spi
+	{ "storage", 0, 0, 0, 0, 1, PT_CALL, PF_RO,         MK_TABLE, Y_STORAGE, 0 },    // ёмкость SD и SPI Flash для страницы «Файлы и обновление»
 };
 // Предельное число записей каталога на одну страницу API.
 static constexpr int API_ERR_PAGE = 24;
@@ -838,6 +839,43 @@ static void api_put_spi(ApiOut *o)
 	api_put(o, ",\"spi0\":"); api_put_int(o, Spi0_Check(SPI0->SPI_MR, SPI0->SPI_CSR[3]));   // 0 - норма, иначе биты SPI_ANOM_*
 	api_putc(o, '}');
 }
+// Записывает в o объём и остаток в единицах накопителя; unit задаёт их размер в байтах.
+// Раздельные числа позволяют передать объём большой карты без переполнения int32_t.
+static void api_put_storage_size(ApiOut *o, int32_t total, int32_t free, int32_t unit)
+{
+	api_put(o, "{\"total\":"); api_put_int(o, total);
+	api_put(o, ",\"free\":"); api_put_int(o, free);
+	api_put(o, ",\"unit\":"); api_put_int(o, unit);
+	api_putc(o, '}');
+}
+// Записывает в o объёмы и состояния накопителей. SD использует сохранённый счётчик.
+// Каталог флеш проверяется в веб-потоке под замком сети, без инициализации заголовка.
+static void api_put_storage(ApiOut *o)
+{
+	api_put(o, "{\"sd\":");
+	if(!HP.get_fSD()) api_put(o, "\"absent\"");
+	else {
+		const int32_t total = card.vol()->clusterCount();
+		const int32_t free = MAINTAIN_FREE_CLUSTER_COUNT && sdFreeClustersReady ? card.vol()->freeClusterCount() : -1;
+		if(total <= 0 || free < 0 || free > total) api_put(o, "null");
+		else api_put_storage_size(o, total, free, card.vol()->blocksPerCluster() * 512L);
+	}
+	api_put(o, ",\"flash\":");
+#ifdef SPI_FLASH
+	if(HP.get_fSPIFlash()) {
+		SerialFlashStatus status;
+		const uint32_t free = SerialFlash.free_size(&status, false);
+		if(status == SerialFlashStatus::Ok) api_put_storage_size(o, SerialFlash.Capacity, free, 1);
+		else if(status == SerialFlashStatus::Full || status == SerialFlashStatus::NoSpace) api_put(o, "\"full\"");
+		else if(status == SerialFlashStatus::Blank) api_put(o, "\"blank\"");
+		else api_put(o, "null");
+	} else
+#endif
+		api_put(o, "\"absent\"");
+	api_putc(o, '}');
+}
+// Формирует в o текст системной таблицы, выбранной по hook.
+// Возвращает статус API, включая ошибку, если буфер недостаточен.
 static int api_sys_table(uint8_t hook, ApiOut *o)
 {
 	if(o->cap - o->len < 4600) return AE_TOO_BIG;
@@ -858,12 +896,17 @@ static int api_sys_table(uint8_t hook, ApiOut *o)
 	api_str_inplace(o);
 	return AE_OK;
 }
-// Записывает системный параметр или страницу диагностики по hook в ответ o. Возвращает статус API.
+// Записывает системный параметр или страницу диагностики по hook в ответ o.
+// Возвращает статус API. Ёмкость накопителей доступна между сеансами загрузки веб-файлов.
 static int api_get_sys(uint8_t hook, uint8_t, ApiOut *o)
 {
 	if(hook == Y_SOCKETS) socketInfoApi(o);
 	else if(hook == Y_WEBSTAT) api_put_webstat(o);
 	else if(hook == Y_SPI) api_put_spi(o);
+	else if(hook == Y_STORAGE) {
+		if(webUploadBusy(false)) return AE_BUSY;
+		api_put_storage(o);
+	}
 	else if(hook == Y_WEBSOCKS) api_put_int(o, NetLayout_WebCount(netLayoutMode));
 	else if(hook == Y_SOCKRES) api_put_int(o, HP.socketRes());
 	else if(hook == Y_LSTATS) api_put_year_files(o, 0);

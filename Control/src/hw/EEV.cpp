@@ -109,7 +109,7 @@ int16_t eevhyb_start_pos(int16_t sphz100, int16_t freq100, int16_t minSteps, int
 uint16_t eevhyb_migrate_flags(uint8_t savedVer, uint16_t flags)
 {
 	if(savedVer >= EEV_SETTINGS_VER_HYBRID) return flags;
-	return flags & ~((1u << EEV_FLAGBIT_DIRECT_OLD) | (1u << EEV_FLAGBIT_HYBRID) | (1u << EEV_FLAGBIT_STARTFREQ));
+	return flags & ~((1u << 10) | (1u << 11) | (1u << 12));
 }
 
 bool eevhyb_cfg_needs_defaults(uint8_t savedVer)
@@ -185,8 +185,6 @@ void devEEV::initEEV()
 	_data.pid_max = 45;
 	_data.PosAtHighTemp = 0;
 	_data.pid_zone = 70;
-	_data._reserved2 = 0;
-	_data._reserved3 = 0;
 	hybDefaults();                                      // Гибрид и старт по частоте: умолчания (выключены, флаги ниже)
 
 	// ЭРВ Времена и задержки
@@ -265,12 +263,8 @@ void devEEV::InitStepper(void)
 
 void devEEV::after_load(void)
 {
-	legacy_eev_flags(HP.Option.ver, &_data.flags, &_data.OHCor_TDIS_TCON_MAX);
-	_data.flags = eevhyb_migrate_flags(HP.Option.ver, _data.flags);        // версия ниже 151: бит 10 (прежнее прямое управление) и биты 11-12 сброшены
 	if(eevhyb_cfg_needs_defaults(HP.Option.ver)) {                         // в старых файлах на месте полей гибрида лежали поля прямого управления
 		hybDefaults();
-		_data._reserved2 = 0;
-		_data._reserved3 = 0;
 	}
 #ifdef EEV_DEF
 	SETBIT1(_data.flags,fPresent);                      // наличие ЭРВ в текушей конфигурации

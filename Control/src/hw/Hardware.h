@@ -95,12 +95,11 @@ class sensorADC : public Sensor
 		uint8_t number;									 // Номер
 		int16_t zeroValue;                               // отсчеты АЦП при нуле датчика
 		uint16_t transADC;                               // коэффициент пересчета АЦП в значение, тысячные
-		uint16_t _reserved_2;
 		int16_t testValue;                               // давление датчика в режиме тестирования
 		int16_t minValue;                                // минимально разрешенное значение
 		int16_t maxValue;                                // максимально разрешенное значение
     } __attribute__((packed)) cfg;// Save Group end
-  static_assert(sizeof(cfg) == 13, "изменилась раскладка настроек датчика давления - это формат EEPROM");
+  static_assert(sizeof(cfg) == 11, "изменилась раскладка настроек датчика давления - это формат EEPROM");
     uint16_t lastADC;                                    // Последние значение отсчета ацп
        
     uint8_t pin;                                         // Канал АЦП (AD*) куда прицеплен датчик
@@ -240,15 +239,12 @@ private:
 // ---- ЭРВ ТОЛЬКО ОДНА ШТУКА ВСЕГДА (не массив) ----
 #define fPresent         		0   // флаг наличие Объекта един для всего!!!! определение смотри выше
 #define fOneSeekZero     		1	// Флаг однократного поиска "0" ЭРВ (только при первом включении ТН)
-// Бит 2 настроек ЭРВ зарезервирован: прежний флаг ввода в процентах.
-#define fCorrectOverHeat 		3	// Включен режим корректировки перегрева
-#define fHoldMotor       		4	// Режим "удержания" шагового двигателя ЭРВ
-#define fEevClose        		5   // Флаг закрытие ЭРВ при выключении компрессора
-#define fLightStart      		6   // флаг Облегчение старта компрессора   приоткрытие ЭРВ в момент пуска компрессора
-#define fStartFlagPos    		7   // флаг Всегда начинать работу ЭРВ со стратовой позици
-// Бит 8 зарезервирован в сохраняемых флагах ЭРВ (бывший POM).
-#define fEEV_StartPosByTemp		9	// Стартовая позиция ЭРВ определяется по температуре подачи (пропорционально между EEV_START_POS_LOW_TEMP=StartPos и EEV_START_POS_HIGH_TEMP=PosAtHighTemp)
-// Бит 10 - прежнее «прямое управление» - удалён и НЕ ПЕРЕИСПОЛЬЗУЕТСЯ (EEV_FLAGBIT_DIRECT_OLD): в старых файлах он может быть установлен
+#define fCorrectOverHeat 		2	// Включен режим корректировки перегрева
+#define fHoldMotor       		3	// Режим "удержания" шагового двигателя ЭРВ
+#define fEevClose        		4   // Флаг закрытие ЭРВ при выключении компрессора
+#define fLightStart      		5   // флаг Облегчение старта компрессора   приоткрытие ЭРВ в момент пуска компрессора
+#define fStartFlagPos    		6   // флаг Всегда начинать работу ЭРВ со стратовой позици
+#define fEEV_StartPosByTemp		7	// Стартовая позиция ЭРВ определяется по температуре подачи (пропорционально между EEV_START_POS_LOW_TEMP=StartPos и EEV_START_POS_HIGH_TEMP=PosAtHighTemp)
 #define fEEV_Hybrid				EEV_FLAGBIT_HYBRID		// Алгоритм «Гибрид» (иначе ПИД)
 #define fEEV_StartPosByFreq		EEV_FLAGBIT_STARTFREQ	// Стартовая позиция по стартовой частоте инвертора (приоритет над «по температуре подачи»)
 
@@ -259,7 +255,6 @@ struct type_settingsEEV {                      // Первая переменн�
 	int16_t  pid_zone;						// Зона вокруг цели, где уменьшается пропорциональная составляющая ПИД, сотые градуса (eev.p2d)
 	int16_t	 Correction;                    // Величина корректировки перегрева (систематическая ошибка расчета перегрева)
 	int16_t	 manualStep;                     // Число шагов открытия ЭРВ для правила работы ЭРВ «Manual»
-	uint8_t  _reserved1;                    // было: Тип фреона
 	RULE_EEV  ruleEEV;                       // правило работы ЭРВ
 	int16_t  hyb_Kc100;						// Гибрид: усиление, шагов на 1 K, сотые доли (было: Kp консервативного ПИД)
 	uint16_t hyb_Ti;						// Гибрид: время интегрирования, с (было: Ki)
@@ -288,16 +283,12 @@ struct type_settingsEEV {                      // Первая переменн�
 	uint16_t PosAtHighTemp;					// Положение при EEV_START_POS_HIGH_TEMP
 	int16_t  hyb_kff100;					// Гибрид: подача по частоте, сотые доли, 0 - выкл. (было: целевой перегрев 2)
 	int16_t  hyb_ffMax;						// Гибрид: предел подачи за период, шагов (было: дельта целевого перегрева 2)
-	int8_t   _reserved2;					// было: порог тренда прямого управления; не использовать
-	uint16_t _reserved3;					// было: порог для *2; не использовать
 	int16_t  sphz100;						// Старт по частоте: шагов на герц стартовой частоты (отопление, охлаждение), сотые доли (было: нижняя граница перегрева 2)
 	int16_t  sphzb100;						// То же для ГВС (было: гистерезис нижней границы)
-};
-// Размер и смещения - формат EEPROM: поля гибрида лежат на местах прежних полей прямого управления, менять нельзя
-static_assert(offsetof(type_settingsEEV, minSteps) == 33 && offsetof(type_settingsEEV, maxSteps) == 46, "формат EEPROM: границы ЭРВ");
-static_assert(offsetof(type_settingsEEV, hyb_Kc100) == 16 && offsetof(type_settingsEEV, hyb_Ti) == 18 && offsetof(type_settingsEEV, hyb_ohMin100) == 20, "формат EEPROM: усиление, Ti, защита гибрида на месте прежнего pid2");
-static_assert(offsetof(type_settingsEEV, hyb_kff100) == 58 && offsetof(type_settingsEEV, hyb_ffMax) == 60, "формат EEPROM: подача по частоте на месте прежнего перегрева 2");
-static_assert(offsetof(type_settingsEEV, sphz100) == 66 && offsetof(type_settingsEEV, sphzb100) == 68, "формат EEPROM: коэффициенты старта на месте прежних границ перегрева 2");
+} __attribute__((packed));
+// Границы ЭРВ проверяются до копирования записи формата 153.
+static_assert(offsetof(type_settingsEEV, minSteps) == 32 && offsetof(type_settingsEEV, maxSteps) == 44,
+              "смещения границ ЭРВ в формате 153");
 
 class devEEV
 {
@@ -381,18 +372,14 @@ private:
 	char *name;                                          // Имя
 
 	type_settingsEEV _data;                     // Структура для сохранения настроек!
-	static_assert(sizeof(_data) == 70, "изменилась раскладка настроек ЭРВ - это формат EEPROM");
+	static_assert(sizeof(_data) == 64, "изменилась раскладка настроек ЭРВ - это формат EEPROM");
 };
 
 // ---- Частотный преобразователь ТОЛЬКО ОДНА ШТУКА ВСЕГДА (не массив) ----
 // Флаги Инвертора, рабочие (flags)
 #define fFC         	0        // флаг наличие инвертора
-#define fFC_RetOil 		1        // Возврат масла
-// Бит 2 зарезервирован: прежний флаг режима ограничения мощности.
 #define fOnOff      	3        // флаг включения-выключения инвертора
 #define fErrFC      	4        // флаг глобальная ошибка инвертора - работа инвертора запрещена
-#define fAutoResetFault	5        // флаг Автосброс не критичного сбоя инвертора
-#define fLogWork		6		 // УСТАРЕЛО: перенесён в флаг отладки FCW (DebugFlags.h), читается только при переносе настроек
 #define fFC_RetOilSt 	7        // Возврат масла рабочий
 
 STRCONST(noteFC_OK,  " связь по Modbus установлена");                  // Все впорядке
@@ -569,6 +556,7 @@ void start_ADC();
 void adc_setup();
 
 // Инициализация носителей. Определены в Board.cpp.
+extern bool sdFreeClustersReady;   // на текущем томе SD выполнен успешный подсчёт свободных кластеров
 uint8_t initSD(void);
 void    SD_ReadMode(void);         // перед чтением с карты: настройка «Многоблочное чтение SD» -> SdFat, отказ CMD18 - в журнал
 uint8_t initSpiDisk(boolean show);

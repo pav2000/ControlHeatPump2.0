@@ -21,8 +21,11 @@
 #define _VaconFC_h
 
 #include "../../Constant.h"
-#include "Hardware.h"   // флаги инвертора (fFC, fOnOff, fErrFC...) и класс devModbus:
-                        // заголовок самодостаточен
+#include "Hardware.h" // Рабочие флаги ПЧ и devModbus.
+
+// Позиции действующих флагов настройки Vacon в формате сохранения 153.
+#define fFC_RetOil      0 // Возврат масла.
+#define fAutoResetFault 1 // Автосброс некритичного сбоя.
 
 #define FC_VACON_NAME "Vacon"
 #ifdef FC_VACON
@@ -238,7 +241,6 @@ public:
   char *	get_note(){return  note;}                // Получить описание
   char *	get_name(){return  name;}                // Получить имя
   uint8_t  *get_save_addr(void) { return (uint8_t *)&_data; } // Адрес структуры сохранения
-  void clear_legacy_logwork(void) { SETBIT0(_data.setup_flags, fLogWork); }
   uint16_t  get_save_size(void) { return sizeof(_data); } // Размер структуры сохранения
 
 #ifndef FC_ANALOG_CONTROL    // НЕ АНАЛОГОВОЕ УПРАВЛЕНИЕ
@@ -305,7 +307,7 @@ public:
 	  int16_t stepFreqBoiler;         // Шаг уменьшения инвертора при достижении максимальной температуры, мощности и тока ГВС в 0.01 Гц
 	  int16_t dtTemp;                // Привышение температуры от уставок (подача) при которой срабатыват защита (уменьшается частота) в сотых градуса
 	  int16_t dtTempBoiler;          // Привышение температуры от уставок (подача) при которой срабатыват защита ГВС в сотых градуса
-	  uint16_t setup_flags;             // Настройки возврата масла (fFC_RetOil) и автосброса сбоя (fAutoResetFault).
+	  uint8_t setup_flags;             // Настройки возврата масла (fFC_RetOil) и автосброса сбоя (fAutoResetFault).
 	  int16_t ReturnOilPeriod;			// в FC_TIME_READ
 	  int16_t ReturnOilPerDivHz;		// Уменьшение периода в FC_TIME_READ на каждый Гц
 	  int16_t ReturnOilEEV;				// Изменения позиции ЭРВ
@@ -314,12 +316,12 @@ public:
 	  int16_t  level0;                  // Отсчеты ЦАП соответсвующие 0   скорость
 	  int16_t  level100;                // Отсчеты ЦАП соответсвующие максимальной скорости
 #endif
-   } _data;
-  // Формат EEPROM, см. пояснение в OmronFC.h. У Vacon группа на 6 байт длиннее.
+   } __attribute__((packed)) _data;
+  // Проверяем размер полезных данных Vacon в формате 153.
 #ifdef FC_ANALOG_CONTROL
-  static_assert(sizeof(_data) == 50, "изменилась раскладка настроек Vacon (аналоговое управление) - это формат EEPROM");
+  static_assert(sizeof(_data) == 49, "изменилась раскладка настроек Vacon (аналоговое управление) - это формат EEPROM");
 #else
-  static_assert(sizeof(_data) == 46, "изменилась раскладка настроек Vacon - это формат EEPROM");
+  static_assert(sizeof(_data) == 45, "изменилась раскладка настроек Vacon - это формат EEPROM");
 #endif  // Структура для сохранения настроек
    uint16_t flags;  					// рабочие флаги
    int16_t ReturnOilTimer;

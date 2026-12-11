@@ -78,13 +78,10 @@ extern boolean  Charts_when_comp_on; // графики в памяти толь�
 #define fHistory				3               // флаг записи истории на карту памяти
 #define fSaveON					4               // флаг записи в EEPROM включения ТН
 #define fTypeRHEAT				5               // Неактивная при none память типа: 0 резерв, 1 бивалент.
-// Биты 6–9 зарезервированы: прежние флаги одиночного датчика для шин 1-Wire 1–4.
-#define fSDMultiBlock			10				// флаг Многоблочное чтение SD (CMD18). Бит прежде нигде не использовался (был резерв "СК для регенерации геоконтура"), в сохранённых настройках 0
-#define fNextionOnWhileWork		11				// Включать дисплей, когда компрессор работает
-#define fWebStoreOnSPIFlash		12				// флаг, что веб морда лежит на SPI Flash, иначе на SD карте
-// Бит 13 зарезервирован: прежний флаг журнала обмена беспроводных датчиков.
-#define fBackupPower			14				// Использование резервного питания от генератора (ограничение мощности)
-#define fSDMLogErrors			15              // РЕЗЕРВ: старый флаг журнала SDM, при загрузке очищается
+#define fSDMultiBlock			6				// флаг многоблочного чтения SD (CMD18).
+#define fNextionOnWhileWork		7				// Включать дисплей, когда компрессор работает
+#define fWebStoreOnSPIFlash		8				// флаг, что веб морда лежит на SPI Flash, иначе на SD карте
+#define fBackupPower			9				// Использование резервного питания от генератора (ограничение мощности)
 //  type_optionHP.flags2:
 #define f2BackupPowerAuto		0               // Автоматически определять работу от генератора (через датчик SGENERATOR)
 #define f2HeatNone             2               // Независимое отключение температурной помощи котла.
@@ -101,7 +98,6 @@ struct type_optionHP
  uint8_t nStart;						// Число попыток пуска компрессора
  uint8_t sleep;							// Время засыпания дисплея минуты
  uint8_t dim;							// Яркость дисплея %
- uint8_t  _RESERVED_;
  uint16_t tChart;						// период сбора статистики в секундах!!
  int16_t tempRHEAT;						// Значение температуры для управления дополнительным ТЭН для нагрева СО
  uint16_t pausePump;					// Время паузы  насоса при выключенном компрессоре СЕКУНДЫ
@@ -112,22 +108,15 @@ struct type_optionHP
  uint16_t delayRepeadStart;				// Задержка перед повторным включениме ТН при ошибке (попытки пуска) секунды
  uint16_t delayDefrostOn;				// ДЛЯ ВОЗДУШНОГО ТН Задержка после срабатывания датчика перед включением разморозки (секунды)
  uint16_t delayDefrostOff;				// ДЛЯ ВОЗДУШНОГО ТН Задержка перед выключением разморозки (секунды)
- uint16_t reservedDelayR4WAY;          // Бывшая задержка клапана, резерв для формата настроек.
  uint16_t delayBoilerSW;                // Пауза (сек) после переключение ГВС - выравниваем температуру в контуре отопления/ГВС что бы сразу защиты не сработали
  uint16_t delayBoilerOff;               // Время (сек) на сколько блокируются защиты при переходе с ГВС на отопление и охлаждение слишком горяче после ГВС
- int16_t  rsvSun1;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
  uint16_t pause;                        // Минимальное время простоя компрессора в секундах
- int16_t  rsvSun2;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
- int16_t  rsvSun3;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
- int16_t  rsvSun4;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
  uint16_t maxBackupPower;		     	// Максимальная мощность при питании от генератора (Вт)
- int16_t  rsvSun5;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
- int16_t  rsvSun6;				// РЕЗЕРВ (раньше солнечный коллектор, не использовалось)
  uint16_t MinCompressorOn;              // Минимальное время работы компрессора в секундах
- uint16_t flags2;						// Флаги #2 до 16 флагов
+ uint8_t flags2;						// Флаги группы 2, действуют биты 0–3.
  uint16_t dbg;						// Флаги отладки 0..15 (см. DebugFlags.h)
  uint16_t dbg2;						// Флаги отладки: старший байт - сигнатура DBG_SIG, младший - флаги 16..23
-};// __attribute__((packed));
+} __attribute__((packed));
 
 
 //  Работа с отдельными флагами type_DateTimeHP
@@ -140,39 +129,33 @@ struct type_DateTimeHP
     int8_t timeZone;                      // Смещение местного времени от UTC в целых часах.
     char serverNTP[NTP_SERVER_LEN+1];     //  Адрес NTP сервера
     uint32_t saveTime;                    //  дата и время сохранения настроек в eeprom
-};
+} __attribute__((packed));
 
 //  Работа с отдельными флагами type_NetworkHP
 #define fDHCP         0                  // флаг Использование DHCP
 #define fPass         1                  // флаг Использование паролей
 #define fInitW5200    2                  // флаг Контроль связи с чипом раз 10 сек. (самотест регистров W5500)
-#define fNoAck        4                  // не используется (опция «Не ждать ACK» удалена), бит зарезервирован: при загрузке настроек сбрасывается
-#define fSockFast     8                  // быстрый сокет 0: раскладка буферов 4,2,2,2,2,2,0,2 КБ и 6 веб-сокетов (NetLayout.h), применяется через net.apply
-#define fNoPing       5                  // флаг Запрет пинга контроллера
-// Старые биты сетевой отладки очищаются при загрузке. Новая маска находится в Option.
-#define fWebLogError  6					// было: логировать ошибки
-#define fWebFullLog   7					// было: полный лог
+#define fSockFast     4                  // быстрый сокет 0: раскладка буферов 4,2,2,2,2,2,0,2 КБ и 6 веб-сокетов (NetLayout.h), применяется через net.apply
+#define fNoPing       3                  // флаг Запрет пинга контроллера
 
 // Структура для хранения сетевых настроек, для удобного сохранения.
 struct type_NetworkHP
 {
-    uint16_t flags;                       // !save! Флаги
-    IPAddress ip;                         // !save! ip адрес
-    IPAddress sdns;                       // !save! сервер dns
-    IPAddress gateway;                    // !save! шлюз
-    IPAddress subnet;                     // !save!подсеть
+    uint8_t flags;                        // !save! Флаги
+    SavedIPv4 ip;                         // !save! ip адрес
+    SavedIPv4 sdns;                       // !save! сервер dns
+    SavedIPv4 gateway;                    // !save! шлюз
+    SavedIPv4 subnet;                     // !save!подсеть
     byte mac[6];                          // !save! mac адрес
     uint16_t resSocket;                   // !save! Время очистки сокетов секунды
     uint32_t resW5200;                    // !save! Время сброса чипа     секунды
     char passUser[PASS_LEN+1];            // !save! Пароль пользователя
     char passAdmin[PASS_LEN+1];           // !save! Пароль администратора
-    uint16_t reservedPacketSize;          // !save! Место бывшего параметра SIZE в двоичном формате настроек
     uint16_t port;                        // !save! порт веб сервера
-    uint8_t delayAck;                     // !save! не используется (опция «Не ждать ACK» удалена), поле хранится ради формата файла
     char pingAdr[40];                     // !save! адрес для пинга, может быть в любом виде
     uint16_t pingTime;                    // !save! время пинга в секундах
-    uint16_t rtr;                         // !save! таймаут повтора пакета сетевого чипа, мс (RTR_*): лежит в байтах выравнивания, размер структуры прежний; 0 в старых файлах = по умолчанию
-};
+    uint16_t rtr;                         // Таймаут повтора пакета сетевого чипа, мс. Старый ноль означает значение по умолчанию.
+} __attribute__((packed));
 
 // Структура для хранения переменных для паролей
 struct type_SecurityHP
@@ -184,63 +167,17 @@ struct type_SecurityHP
 };
 
 // ---------------------------------------------------------------------------
-// КОНТРАКТ ФОРМАТА СОХРАНЕНИЯ. Проверки раскладки структур, которые уходят в EEPROM целиком.
-//
-// Настройки пишутся сырыми байтами без имён полей: формат задан только раскладкой структур.
-// Вставка или перестановка полей молча портит настройки у всех пользователей, а CRC этого не
-// ловит (она считается заново при каждой записи). Размеры измерены по трём эталонным файлам
-// настроек (tests/data/*.bin, версия формата 147) и совпали до байта. Закреплены и смещения
-// (первое поле, последнее, характерные середины): перестановка полей одной ширины размера не
-// меняет. Классы датчиков (sensorTemp, sensorDigitalInput, sensorFrequency, sensorIP) отдают
-// на сохранение БЕЗЫМЯННУЮ структуру: sizeof к ней неприменим, проверить её отсюда нельзя.
-// ---------------------------------------------------------------------------
-
-// ---- Опции. Первая запись в потоке, и по её первому байту выбирается ----
-// читатель старого или нового формата, см. раздел 4.3 tools/settings-format.md
+// Рабочие структуры совпадают с полезными данными записей формата 153.
+// Исторические длины и смещения используются только при миграции.
 static_assert(HEATING_ENABLED == (1U << fAddHeat) && HEATING_BIVALENT == (1U << fTypeRHEAT) &&
               HEATING_NONE == (1U << f2HeatNone) && HEATING_PAUSE == (1U << f2HeatPause),
               "кодирование котла не совпадает с битами опций");
 static_assert(VER_SAVE >= SETTINGS_VER_HEAT_CONTROL, "формат записи не сохраняет новые признаки котла");
-static_assert(sizeof(type_optionHP) == 58, "изменилась раскладка опций - это формат EEPROM");
-static_assert(offsetof(type_optionHP, ver) == 0,
-              "версия обязана быть первым полем: на ней держится выбор читателя");
-static_assert(sizeof(type_optionHP) < 128,
-              "иначе префикс длины станет двухбайтовым и версия уедет со смещения 3");
-static_assert(offsetof(type_optionHP, numProf) == 1, "сдвинулся номер профиля");
-static_assert(offsetof(type_optionHP, flags) == 2, "сдвинулись флаги опций");
-static_assert(offsetof(type_optionHP, reservedDelayR4WAY) == 28, "сдвинулся резерв задержки клапана");
-static_assert(offsetof(type_optionHP, dbg2) == 56, "сдвинулось последнее поле опций");
-
-// ---- Часы и NTP ----
-static_assert(sizeof(type_DateTimeHP) == 68, "изменилась раскладка настроек времени");
-static_assert(offsetof(type_DateTimeHP, flags) == 0, "сдвинулись флаги времени");
-static_assert(offsetof(type_DateTimeHP, timeZone) == 1, "сдвинулся часовой пояс");
-static_assert(offsetof(type_DateTimeHP, serverNTP) == 2, "сдвинулся адрес NTP");
-static_assert(offsetof(type_DateTimeHP, saveTime) == 64, "сдвинулось время сохранения");
-
-// ---- Сеть. Здесь же лежат пароли открытым текстом - они попадают и в EEPROM, ----
-// и в скачиваемый settings.bin. Это свойство формата, а не дефект.
-static_assert(sizeof(type_NetworkHP) == 120, "изменилась раскладка сетевых настроек");
-static_assert(offsetof(type_NetworkHP, flags) == 0, "сдвинулись сетевые флаги");
-// ВНИМАНИЕ: IPAddress занимает 8 байт, а не 4. Он наследует Printable с
-// чисто виртуальным методом, поэтому несёт указатель на таблицу виртуальных
-// функций. Четыре адреса в этой структуре - это 16 байт указателей, которые
-// пишутся в EEPROM и при загрузке копируются обратно поверх живых объектов.
-// Сейчас безвредно: виртуальные методы у этих объектов нигде не вызываются.
-// В новом формате адреса надо хранить четырьмя сырыми байтами.
-static_assert(offsetof(type_NetworkHP, ip) == 4, "сдвинулся ip");
-static_assert(offsetof(type_NetworkHP, sdns) == 12, "сдвинулся dns");
-static_assert(offsetof(type_NetworkHP, mac) == 36, "сдвинулся mac");
-static_assert(offsetof(type_NetworkHP, passUser) == 48, "сдвинулся пароль пользователя");
-static_assert(offsetof(type_NetworkHP, passAdmin) == 59, "сдвинулся пароль администратора");
-static_assert(offsetof(type_NetworkHP, reservedPacketSize) == 70, "сдвинулся резерв бывшего SIZE");
-static_assert(offsetof(type_NetworkHP, pingAdr) == 75, "сдвинулся адрес пинга");
-static_assert(offsetof(type_NetworkHP, pingTime) == 116, "сдвинулось последнее поле сети");
-static_assert(offsetof(type_NetworkHP, rtr) == 118, "rtr должен лежать в байтах выравнивания сразу за pingTime: тогда размер записи и старые файлы не меняются");
-
-// ---- Уведомления и MQTT ----
-static_assert(sizeof(type_messageHP) == 276, "изменилась раскладка настроек уведомлений");
-static_assert(sizeof(type_mqtt) == 196, "изменилась раскладка настроек MQTT");
+static_assert(sizeof(type_optionHP) == 42 && offsetof(type_optionHP, flags2) == 37, "раскладка опций 153");
+static_assert(sizeof(type_DateTimeHP) == 67 && offsetof(type_DateTimeHP, saveTime) == 63, "раскладка часов 153");
+static_assert(sizeof(type_NetworkHP) == 97 && offsetof(type_NetworkHP, rtr) == 95, "раскладка сети 153");
+static_assert(sizeof(type_messageHP) == 259, "раскладка уведомлений 153");
+static_assert(sizeof(type_mqtt) == 167, "раскладка MQTT 153");
 
 // ---- Электросчётчик ----
 static_assert(sizeof(type_settingSDM) == 6, "изменилась раскладка настроек счётчика");
@@ -373,13 +310,14 @@ class HeatPump
     char *StateToStrEN();               // Получить состояние ТН в виде английской строки
     void get_StateModworkStr(char *strReturn);
     int8_t save_DumpJournal(boolean f); // Записать состояние теплового насоса в журнал
-    // int32_t save(void) - записи в старом формате больше нет, см. Settings.cpp
-    int32_t load(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM); // Считать настройки из i2c или RAM, на выходе код ошибки (меньше нуля)
-    // ---- НОВЫЙ формат, версия 150. Каркас записи описан в Util.h ----
+    int32_t load_legacy_settings(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM, uint8_t version); // Считать настройки из i2c или RAM, на выходе код ошибки (меньше нуля)
+    // ---- Запись формата 153 и совместимое чтение ----
+    int32_t save_all_locked(bool saveCounters); // Сохранение под уже взятым замком настроек.
     int32_t save_all(bool saveCounters = false);                          // записать ВСЕ настройки новым форматом; занято — I2C_BUSY
     volatile uint8_t saving;                         // занята операция с областями настроек
-    int32_t save_new(uint16_t &crc);                          // записать настройки новым форматом
-    int32_t load_new(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM); // прочитать новый формат
+    int32_t save_settings(uint16_t &crc);                          // записать настройки новым форматом
+    int32_t load_settings(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM); // прочитать новый формат
+    int32_t load_tagged_settings(uint8_t *buffer, uint16_t capacity, uint8_t from_RAM, bool legacy); // Общий каркас записей с тегами.
     int32_t load_fail(ErrorCatalog::Code code, uint8_t from_RAM, uint16_t cause = 0);       // ошибка загрузки настроек: в журнал ошибок (старт) или кодом возврата (файл)
     void    load_warn(SettingsDataCause cause, uint8_t from_RAM);       // замечание о загрузке без отказа
     int8_t  load_parts(void);                               // расписание, кеш профилей и текущий профиль, итог для читателей

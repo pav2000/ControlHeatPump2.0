@@ -24,28 +24,18 @@
 
 
 
-// ---------------------------------------------------------------------------
-// Слот профиля в оперативной памяти.
-//
-// ЗАЧЕМ. В ОЗУ жил только активный профиль, остальные девять лежали в EEPROM.
-// Единая запись всех настроек (шаг 6 плана) должна отдать все десять, а
-// перекодировать их по одному через активный профиль нельзя: сохранение
-// запускается веб-запросом, и общий буфер Socket[0].outBuf в этот момент
-// занят его ответом.
-//
-// ПОРЯДОК ПОЛЕЙ - тот же, в каком блоки уходят в EEPROM и в каком считается
-// контрольная сумма. Это не раскладка формата: в EEPROM блоки пишутся по
-// отдельности, здесь они просто лежат рядом.
-// ---------------------------------------------------------------------------
+// Рабочий слот кеша и полезные данные профиля формата 153.
+// На носителе перед ним идут тег, длина и номер слота.
 struct ProfileSlot
 {
-    type_dataProfile dataProfile;
-    type_SaveON      SaveON;
-    type_settingHP   Cool;
-    type_settingHP   Heat;
-    type_boilerHP    Boiler;
-    type_DailySwitch DailySwitch[DAILY_SWITCH_MAX];   // НЕ ИСПОЛЬЗУЕТСЯ: ежесуточное включение реле удалено, поле хранится ради формата EEPROM
-};
+    type_dataProfile dataProfile; // Номер, имя, описание и метка сохранения.
+    type_SaveON      SaveON;      // Сохранённое состояние контроллера.
+    type_settingHP   Cool;        // Настройки охлаждения.
+    type_settingHP   Heat;        // Настройки отопления.
+    type_boilerHP    Boiler;      // Настройки ГВС.
+} __attribute__((packed));
+
+static_assert(sizeof(ProfileSlot) == 255, "раскладка профиля 153");
 
 class Profile                         // Класс профиль
 {
@@ -55,7 +45,6 @@ class Profile                         // Класс профиль
     type_settingHP Cool;                                    // Настройки для режима охлаждение
     type_settingHP Heat;                                    // Настройки для режима отопления
     type_boilerHP Boiler;                                   // Настройка бойлера
-	type_DailySwitch DailySwitch[DAILY_SWITCH_MAX]; 		// НЕ ИСПОЛЬЗУЕТСЯ (функция удалена), хранится ради формата EEPROM
     
      // Функции работы с профилем
     void initProfile();                                     // инициализация профиля
@@ -94,7 +83,7 @@ class Profile                         // Класс профиль
     inline int32_t get_sizeProfile() { // определить длину данных
     	return sizeof(magic) + sizeof(crc16) +
 				// данные контрольная сумма считается с этого места
-				sizeof(dataProfile) + sizeof(SaveON) + sizeof(Cool) + sizeof(Heat) + sizeof(Boiler)	+ sizeof(DailySwitch);
+				sizeof(dataProfile) + sizeof(SaveON) + sizeof(Cool) + sizeof(Heat) + sizeof(Boiler);
     };
  private:
   int8_t err;                                               // Ошибка
@@ -111,7 +100,6 @@ class Profile                         // Класс профиль
   int8_t      cache_load_error = OK;
   int8_t      region_format(void);
   int32_t     scan_region(uint8_t *loaded, bool trace = false);                 // при loaded != NULL читает данные и проверяет CRC
-  int8_t      cache_load_fixed(uint8_t *loaded, bool trace);
   int8_t      cache_load_legacy(const LegacyProfileSizes &sz, uint8_t *loaded, bool trace);
   uint8_t     cache_magic[I2C_PROFIL_NUM];                  // 0xaa - записан, иначе слот не использован
 };

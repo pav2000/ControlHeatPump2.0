@@ -65,7 +65,6 @@ void clientMQTT::initMQTT(uint8_t web_task)
  mqttSettintg.narodMon_serverIP=zeroIP;                   // IP Адрес сервера народного мониторинга
  mqttSettintg.narodMon_port=DEFAULT_PORT_NARMON;          // Адрес порта сервера народного мониторинга (TCP протокол, 8283)
  strcpy(mqttSettintg.narodMon_login,DEFAULT_LOGIN_NARMON);// логин владельца на народном мониторинге (метрика OWNER)
- memset(mqttSettintg.reservedNarodMon, 0, sizeof(mqttSettintg.reservedNarodMon));
  strcpy(mqttSettintg.narodMon_id,"HeatPump");             // Идентификатор клиента на MQTT сервере
 
  dnsUpadateMQTT=false;                                     // Флаг необходимости обновления через dns IP адреса для MQTT
@@ -165,7 +164,7 @@ void clientMQTT::recoverNARMON()
          {
           _delay(50);
           check_address(mqttSettintg.narodMon_server,tempIP);      // Адрес НЕ сохраняем в настройках, только в ОЗУ
-          if((tempIP!=zeroIP)&&(tempIP!=mqttSettintg.narodMon_serverIP))
+          if((tempIP!=zeroIP)&&(!(mqttSettintg.narodMon_serverIP == tempIP)))
             {
              mqttSettintg.narodMon_serverIP=tempIP;
              HP.log_Event("NET", "DNS", "IP-адрес сервера NarodMon обновлён");
@@ -309,12 +308,12 @@ return true;
 enum { M_DNS_MQTT = 1, M_DNS_NARMON, M_IP_MQTT, M_IP_NARMON, M_SLOW };
 #define MO(f) offsetof(type_mqtt, f)
 static const ApiParam apiMqttTab[] = {
-	PN_BIT(mqtt_USE_TS,   MO(flags), fTSUse,       PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_USE_MQTT, MO(flags), fMqttUse,     PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_BIG_MQTT, MO(flags), fMqttBig,     PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_SDM_MQTT, MO(flags), fMqttSDM120,  PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_FC_MQTT,  MO(flags), fMqttFC,      PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_COP_MQTT, MO(flags), fMqttCOP,     PT_B16, 0, 0, 0, 0),
+	PN_BIT(mqtt_USE_TS,   MO(flags), fTSUse,       PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_USE_MQTT, MO(flags), fMqttUse,     PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_BIG_MQTT, MO(flags), fMqttBig,     PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_SDM_MQTT, MO(flags), fMqttSDM120,  PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_FC_MQTT,  MO(flags), fMqttFC,      PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_COP_MQTT, MO(flags), fMqttCOP,     PT_B8, 0, 0, 0, 0),
 	PN_U16(mqtt_TIME_MQTT, 1, 999, 60, MO(ttime), 0),                         // в вебе минуты, в памяти секунды
 	PN_STR(mqtt_ADR_MQTT, MO(mqtt_server), 32, PF_NE, M_DNS_MQTT),
 	{ mqtt_IP_MQTT, 0, 0, 0, 0, 1, PT_CALL, PF_RO, MK_IP, M_IP_MQTT, 0 },
@@ -322,8 +321,8 @@ static const ApiParam apiMqttTab[] = {
 	PN_STR(mqtt_LOGIN_MQTT,    MO(mqtt_login),    20, PF_NE, 0),
 	PN_STR(mqtt_PASSWORD_MQTT, MO(mqtt_password), 20, PF_NE | PF_AR, 0),
 	PN_STR(mqtt_ID_MQTT,       MO(mqtt_id),       16, PF_NE, 0),
-	PN_BIT(mqtt_USE_NARMON, MO(flags), fNarodMonUse, PT_B16, 0, 0, 0, 0),
-	PN_BIT(mqtt_BIG_NARMON, MO(flags), fNarodMonBig, PT_B16, 0, 0, 0, 0),
+	PN_BIT(mqtt_USE_NARMON, MO(flags), fNarodMonUse, PT_B8, 0, 0, 0, 0),
+	PN_BIT(mqtt_BIG_NARMON, MO(flags), fNarodMonBig, PT_B8, 0, 0, 0, 0),
 	{ mqtt_SLOW_NARMON, 0, 0, 0, 0, 1, PT_CALL, PF_RO, MK_BOOL, M_SLOW, 0 },   // редкий режим отправки после серии неудач
 	PN_STR(mqtt_ADR_NARMON, MO(narodMon_server), 32, PF_NE, M_DNS_NARMON),
 	{ mqtt_IP_NARMON, 0, 0, 0, 0, 1, PT_CALL, PF_RO, MK_IP, M_IP_NARMON, 0 },

@@ -98,8 +98,8 @@ int16_t eevhyb_step(EevHybridState *st, const EevHybridParams *p, int16_t overhe
 // Биты флагов ЭРВ (type_settingsEEV.flags). Бит 10 - прежнее «прямое управление», удалено: в старых файлах он может
 // быть установлен, поэтому НЕ ПЕРЕИСПОЛЬЗУЕТСЯ и при чтении версии ниже 151 сбрасывается.
 #define EEV_FLAGBIT_DIRECT_OLD	10
-#define EEV_FLAGBIT_HYBRID		11		// алгоритм «Гибрид» (иначе ПИД)
-#define EEV_FLAGBIT_STARTFREQ	12		// стартовая позиция по стартовой частоте инвертора
+#define EEV_FLAGBIT_HYBRID		8		// алгоритм «Гибрид» (иначе ПИД)
+#define EEV_FLAGBIT_STARTFREQ	9		// стартовая позиция по стартовой частоте инвертора
 #define EEV_SETTINGS_VER_HYBRID	151		// с этой версии формата сохранения поля гибрида и старта по частоте записаны
 
 // Часть настроек ЭРВ, которую занимает гибрид (в EEPROM лежит в полях, освободившихся после прямого управления)

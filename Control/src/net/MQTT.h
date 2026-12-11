@@ -19,6 +19,7 @@
 #ifndef MQTT_h
 #define MQTT_h
 // Заголовок самодостаточен.
+#include "Network.h" // SavedIPv4
 #include "../../Constant.h"
 #include <Ethernet.h>     // EthernetClient
 #include "../core/Protections.h" // Итог цикла и счётчик отказов MQTT.
@@ -55,23 +56,22 @@ STRCONST(ChangeIP,  "\n Change IP address %s\n");
 // Настройки относящиеся к MQTT
 struct type_mqtt                             // настройки MQTT клиента
 {
- uint16_t flags;                             // Бинарные флага настроек
+ uint8_t flags;                             // Бинарные флага настроек
  // Сервер MQTT
  uint16_t ttime;                             // период отправки на сервер в сек. 10...60000
  char mqtt_server[32];                       // Адрес сервера
- IPAddress mqtt_serverIP;                    // IP Адрес сервера
+ SavedIPv4 mqtt_serverIP;                    // IP Адрес сервера
  uint16_t mqtt_port;                         // Адрес порта сервера
  char mqtt_login[20];                        // логин сервера
  char mqtt_password[20];                     // пароль сервера
  char mqtt_id[16];                           // Идентификатор клиента на MQTT сервере
  // Народный мониторинг
  char narodMon_server[32];                    // Адрес сервера народного мониторинга
- IPAddress narodMon_serverIP;                 // IP Адрес сервера народного мониторинга
+ SavedIPv4 narodMon_serverIP;                 // IP Адрес сервера народного мониторинга
  uint16_t narodMon_port;                      // Адрес порта сервера  народного мониторинга
  char narodMon_login[16];                     // логин сервера народного мониторинга
- char reservedNarodMon[16];                  // Резерв на месте бывшего личного кода НародМон. Сохраняет размер и смещения двоичных настроек.
  char narodMon_id[16];                        // Идентификатор клиента на народного мониторинга
-};
+} __attribute__((packed));
 
 // Клиент PubSubClient создаётся в Control.ino, состояние печатает Telemetry.cpp.
 extern PubSubClient w5200_MQTT;

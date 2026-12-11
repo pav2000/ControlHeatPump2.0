@@ -243,7 +243,6 @@ public:
   char*   get_note(){return  note;}                // Получить описание
   char*   get_name(){return  name;}                // Получить имя
   uint8_t *get_save_addr(void) { return (uint8_t *)&_data; } // Адрес структуры сохранения
-  void clear_legacy_logwork(void) { SETBIT0(_data.setup_flags, fLogWork); }
   uint16_t get_save_size(void) { return sizeof(_data); } // Размер структуры сохранения
 
 private:
@@ -294,21 +293,15 @@ private:
 	#ifdef FC_ANALOG_CONTROL
 	  int16_t  level0;                // Отсчеты ЦАП соответсвующие 0   частота
 	  int16_t  level100;              // Отсчеты ЦАП соответсвующие максимальной частота
-	  int16_t  reservedLevelOff;      // Бывший LOFF, резерв для формата настроек.
 	#endif
-	  uint8_t  setup_flags;           // Флаги настроек EEPROM, бит 5 (бывший ARSTFLT) зарезервирован.
 	  int16_t maxFreqGen;				// Максимальная скорость инвертора при работе от генератора в 0.01
    } _data;
-  // Формат EEPROM: группа уходит в запись настроек целиком. Сверено с
-  // эталонными файлами (tests/data, версия 147). Отличается от Vacon - при
-  // смене драйвера та же запись имеет другую длину. Аналоговое управление
-  // добавляет level0, level100 и резерв на месте LOFF.
+  // Размер записи 153 зависит от наличия двух параметров калибровки ЦАП.
 #ifdef FC_ANALOG_CONTROL
-  static_assert(offsetof(decltype(_data), reservedLevelOff) == 40, "сдвинулся резерв LOFF");
-  static_assert(sizeof(_data) == 46, "изменилась раскладка настроек Omron MX2 (аналоговое управление) - это формат EEPROM");
+  static_assert(sizeof(_data) == 42, "изменилась раскладка настроек Omron MX2 (аналоговое управление) - это формат EEPROM");
 #else
-  static_assert(sizeof(_data) == 40, "изменилась раскладка настроек Omron MX2 - это формат EEPROM");
-#endif  // Структура для сохранения настроек, setup_flags всегда последний!
+  static_assert(sizeof(_data) == 38, "изменилась раскладка настроек Omron MX2 - это формат EEPROM");
+#endif
 	  uint8_t  flags;                 // флаги настройки
      
   // Функции работы с OMRON MX2  Чтение регистров

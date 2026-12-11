@@ -24,7 +24,7 @@
 
 #include "SchedulerCalc.h"   // SCHDLR_* и разбор календаря
 
-#define bScheduler_active	1
+#define bScheduler_active	0
 
 STRCONST(WEB_SCH_On,  "On");
 STRCONST(WEB_SCH_Active,  "Active");
@@ -73,14 +73,14 @@ public:
 	int8_t   save(void);  			               		// Записать настройки в eeprom i2c
 	int16_t  load(uint8_t *data = NULL, uint8_t version = 0);  		     	// Считать настройки из eeprom i2c, возвращает длину или ошибку
 	static uint16_t file_data_len(const uint8_t *buf, uint16_t avail, uint16_t hint, bool verify = false);
-	int8_t   loadFromBuf(byte *buf, uint16_t avail, uint16_t hint, bool trace);	// Считать из буфера (секция файла): avail - сколько байт доступно, hint - длина данных из заголовка записи или 0; возврат код ошибки
+	int8_t   loadFromBuf(byte *buf, uint16_t avail, uint16_t hint, bool trace, bool legacy);	// Считать из буфера (секция файла): avail - сколько байт доступно, hint - длина данных из заголовка записи или 0; возврат код ошибки
 	uint16_t get_crc16(uint8_t *data);             		// Рассчитать контрольную сумму для данных на входе входная сумма на выходе новая
 	uint16_t get_data_size(void) { return sizeof(sch_data); }
 	Scheduler_Data sch_data;
 private:
 	friend class HeatPump;
 	int8_t save_locked(void);
-	int8_t read_region(uint32_t &base, uint16_t &len);
+	int8_t read_region(uint32_t &base, uint16_t &len, bool *legacy = nullptr);
 	void fix_loaded(Scheduler_Data *d, bool lost);	// Привести прочитанные данные к нынешним пределам (обрезка, активный календарь)
 	uint8_t current_hour;
 	int16_t current_change; // -10,00..+10,00

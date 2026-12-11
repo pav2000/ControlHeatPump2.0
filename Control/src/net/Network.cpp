@@ -258,6 +258,16 @@ boolean initW5200(boolean verbose)
 // Определить IP адрес через DNS, если на входе не IP адрес.
 // Переменная adr - должна быть расположена в ОЗУ!
 // При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
+// Разрешает adr через существующий сетевой путь.
+// Копирует результат в четырёхбайтовый адрес настроек и возвращает статус.
+uint8_t check_address(char *adr, SavedIPv4 &saved)
+{
+	IPAddress ip = saved;
+	const uint8_t result = check_address(adr, ip);
+	saved = ip;
+	return result;
+}
+
 uint8_t check_address(char *adr, IPAddress &ip)
 {
 	// Задача определить  IP адрес. Если на входе был также IP то он и возвращается,
@@ -836,7 +846,7 @@ boolean parseIPAddress(const char *str, char sep, IPAddress &ip)
 }
 
 // IP-адрес в строку
-char *IPAddress2String(IPAddress &ip)
+char *IPAddress2String(const IPAddress &ip)
 {
 	*_buf = '\0';
 	for(uint8_t i = 0; i < 4; i++) {

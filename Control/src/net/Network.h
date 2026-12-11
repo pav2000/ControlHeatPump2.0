@@ -67,13 +67,33 @@ void     socketInfoApi(ApiOut *o);        // то же JSON-массивом д�
 boolean  initW5200(boolean flag);
 void     pingW5200(boolean f);            // разрешить/запретить ответ на ping
 boolean  linkStatusWiznet(boolean show);
+// Четыре октета IPv4 в рабочих настройках и записи EEPROM.
+struct SavedIPv4 {
+	uint8_t octets[4]; // Октеты в сетевом порядке.
+
+	// Копирует октеты библиотечного адреса и возвращает поле настроек.
+	SavedIPv4 &operator=(const IPAddress &ip)
+	{
+		for(uint8_t i = 0; i < sizeof(octets); ++i) octets[i] = ip[i];
+		return *this;
+	}
+
+	// Создаёт библиотечный адрес из сохранённых октетов.
+	operator IPAddress() const { return IPAddress(octets); }
+
+	// Сравнивает сохранённый адрес с библиотечным.
+	bool operator==(const IPAddress &ip) const { return IPAddress(octets) == ip; }
+};
+static_assert(sizeof(SavedIPv4) == 4, "раскладка IPv4 в настройках");
+
 uint8_t  check_address(char *adr, IPAddress &ip);
+uint8_t  check_address(char *adr, SavedIPv4 &ip);
 
 // Преобразования IP-адресов. Определены в Network.cpp; печать идёт в общий
 // буфер _buf из Util.h, поэтому те же правила замка.
 IPAddress BytesToIPAddress(uint8_t *ip);
 boolean   parseIPAddress(const char *str, char sep, IPAddress &ip);
-char     *IPAddress2String(IPAddress &ip);
+char     *IPAddress2String(const IPAddress &ip);
 void     ShowSockRegisters(uint8_t s);
 void     checkSockStatus();               // сторож зависших сокетов, зовётся из Control.ino
 // ---- Сторож сетевого чипа (решения NetChip_* находятся в Network.cpp) ----

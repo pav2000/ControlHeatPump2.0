@@ -68,13 +68,12 @@
     "Обновите размер здесь и заведите новый тег записи NTAG_*")
 
 CHECK_SAVE_SIZE(type_SecurityHP, 164);
-CHECK_SAVE_SIZE(type_settingHP,   38);
-CHECK_SAVE_SIZE(type_boilerHP,    64);
-CHECK_SAVE_SIZE(type_SaveON,      12);
+CHECK_SAVE_SIZE(type_settingHP,   36);
+CHECK_SAVE_SIZE(type_boilerHP,    61);
+CHECK_SAVE_SIZE(type_SaveON,       6);
 CHECK_SAVE_SIZE(type_motoHour,    64);
-CHECK_SAVE_SIZE(type_dataProfile,120);
-// Расписание: 5 календарей. Новый тег не заводился осознанно:
-// запись опознаётся по длине в заголовке, читаются обе (Scheduler::read_region).
+CHECK_SAVE_SIZE(type_dataProfile,116);
+// Расписание пяти календарей использует новый тег и прежнюю длину.
 CHECK_SAVE_SIZE(Scheduler_Data,  667);
 // SchedulerCalc не видит Constant.h, биты режима у него свои
 static_assert(SCHDLR_MODE_OFF == pOFF && SCHDLR_MODE_HEAT == pHEAT && SCHDLR_MODE_COOL == pCOOL, "SCHDLR_MODE_* разошлись с pOFF/pHEAT/pCOOL");

@@ -61,11 +61,9 @@ void Profile::initProfile()
   strcpy(dataProfile.name,"unknow");
   strcpy(dataProfile.note,"default profile");
   dataProfile.flags=0x00;
-  dataProfile.len=get_sizeProfile();
   dataProfile.id=0;
   
   // Состояние ТН структура SaveON
-  SaveON.magic=0x55;                   // признак данных, должно быть  0x55
   SETBIT0(SaveON.flags,fBoilerON);     // Бойлер выключен
   SaveON.startTime=0;                  // нет времени включения
   SaveON.mode=pOFF;                    // выключено
@@ -150,18 +148,11 @@ void Profile::initProfile()
 // КЕШ ВСЕХ ПРОФИЛЕЙ В ОЗУ. Пояснение - у объявления ProfileSlot в Profile.h.
 // ---------------------------------------------------------------------------
 
-// Возвращает CRC16 слота кеша sl. Поля обходятся в порядке записи
-// профиля в EEPROM, чтобы суммы совпадали с сохранёнными.
+// Считает CRC16 по байтам компактного слота sl.
+// Возвращает контрольную сумму для кеша профилей.
 uint16_t Profile::cache_crc_of(const ProfileSlot &sl)
 {
-	uint16_t crc = 0xFFFF;
-	crc = calc_crc16((uint8_t*)&sl.dataProfile, sizeof(sl.dataProfile), crc);
-	crc = calc_crc16((uint8_t*)&sl.SaveON, sizeof(sl.SaveON), crc);
-	crc = calc_crc16((uint8_t*)&sl.Cool, sizeof(sl.Cool), crc);
-	crc = calc_crc16((uint8_t*)&sl.Heat, sizeof(sl.Heat), crc);
-	crc = calc_crc16((uint8_t*)&sl.Boiler, sizeof(sl.Boiler), crc);
-	crc = calc_crc16((uint8_t*)&sl.DailySwitch, sizeof(sl.DailySwitch), crc);
-	return crc;
+	return calc_crc16(reinterpret_cast<uint8_t *>(const_cast<ProfileSlot *>(&sl)), sizeof(sl));
 }
 
 // Область профилей в НОВОМ формате - поток записей, а не массив слотов:
@@ -180,7 +171,7 @@ int8_t Profile::region_format(void)
 	uint8_t hdr[REC_HDR_SIZE];
 	if(readEEPROM_I2C(I2C_PROFILE_EEPROM, hdr, sizeof(hdr))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 	const uint16_t tag = rec_hdr_tag(hdr);
-	if(tag == NTAG_Profile || tag == NTAG_END) return 1;
+	if(tag == NTAG_Profile || tag == NTAG_ProfileLegacy || tag == NTAG_END) return 1;
 	if(hdr[0] == 0xaa || hdr[0] == PROFILE_EMPTY || hdr[0] == 0xff) return 0;
 	return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
 }
@@ -193,9 +184,9 @@ int32_t Profile::region_len(uint8_t version)
 	if(format < 0) return format;
 	if(format) return scan_region(nullptr);
 	LegacyProfileSizes sz;
-	const int32_t stride = legacy_profile_sizes(version, &sz, sizeof(magic) + sizeof(crc16))
-	                       ? sz.total : get_sizeProfile();
-	const int32_t size = stride * I2C_PROFIL_NUM_LEGACY;
+	if(!legacy_profile_sizes(version, &sz, sizeof(magic) + sizeof(crc16)))
+		return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+	const int32_t size = sz.total * I2C_PROFIL_NUM_LEGACY;
 	return size > 0 && size <= I2C_SCHEDULER_EEPROM - I2C_PROFILE_EEPROM ? size : ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
 }
 
@@ -243,14 +234,67 @@ xErr:
 	return ErrorNumber(ErrorCatalog::Code::kPROFILE_WRITE);
 }
 
+// Переносит проверенный блок старого профиля в уплотнённый слот.
+// kind задаёт вид блока, длина ограничивает копирование для старых эпох.
+static void load_legacy_profile_block(ProfileSlot &slot, uint8_t kind, const uint8_t *src, uint16_t len)
+{
+	switch(kind) {
+	case 0:
+		memcpy(&slot.dataProfile, src, 2);
+		slot.dataProfile.flags &= 1;
+		memcpy(reinterpret_cast<uint8_t *>(&slot.dataProfile) + 2, src + 4, sizeof(slot.dataProfile) - 2);
+		break;
+	case 1:
+		slot.SaveON.flags = (src[1] >> 1) & 1;
+		slot.SaveON.mode = static_cast<MODE_HP>(src[2]);
+		memcpy(reinterpret_cast<uint8_t *>(&slot.SaveON) + 2, src + 4, 4);
+		break;
+	case 2: case 3: {
+		auto *dst = reinterpret_cast<uint8_t *>(kind == 2 ? &slot.Cool : &slot.Heat);
+		memcpy(dst, src, 22);
+		dst[0] &= 3;
+		memcpy(dst + 22, src + 24, min(len, uint16_t(38)) - 24);
+		break;
+	}
+	case 4: {
+		auto *dst = reinterpret_cast<uint8_t *>(&slot.Boiler);
+		dst[0] = src[0];
+		uint16_t flags = rec_hdr_tag(src + 8);
+		flags = (flags & 0x7f) | ((flags & 0x700) >> 1) | ((flags & 0x1000) >> 2);
+		memcpy(dst + 1, src + 2, 6);
+		memcpy(dst + 7, &flags, sizeof(flags));
+		memcpy(dst + 9, src + 12, sizeof(slot.Boiler) - 9);
+		break;
+	}
+	}
+}
+
+// Переносит старый слот формата 150–152 из буфера в рабочую раскладку.
+// Размер входа уже проверен по тегу и длине записи.
+static void load_legacy_profile_slot(ProfileSlot &slot, const uint8_t *src)
+{
+	const uint8_t sizes[] = {120, 12, 38, 38, 64};
+	memset(&slot, 0, sizeof(slot));
+	for(uint8_t i = 0; i < sizeof(sizes); ++i) {
+		load_legacy_profile_block(slot, i, src, sizes[i]);
+		src += sizes[i];
+	}
+}
+
 // Проверяет каркас области профилей. Если loaded передан, читает слоты и проверяет CRC,
 // отмечая прочитанные слоты в loaded. Возвращает длину области либо отрицательный код.
 int32_t Profile::scan_region(uint8_t *loaded, bool trace)
 {
 	uint32_t addr = I2C_PROFILE_EEPROM;
-	uint16_t crc = 0xFFFF;
+	uint16_t crc = 0xFFFF, firstTag = NTAG_END;
+	unsigned used = 0;
 	uint8_t seen[I2C_PROFIL_NUM]{};
 	uint8_t hdr[REC_HDR_SIZE + 1];
+	// Сообщает о нарушении каркаса и возвращает ошибку секции.
+	const auto badRecord = [](uint16_t tag, const char *reason) {
+		if(i2cBootLog) journal.jprintf("   Profiles          ERROR, tag 0x%04X, %s\n", unsigned(tag), reason);
+		return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+	};
 	while(I2C_SCHEDULER_EEPROM - addr >= REC_HDR_SIZE + sizeof(uint16_t)) {
 		if(readEEPROM_I2C(addr, hdr, REC_HDR_SIZE)) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 		const uint16_t tag = rec_hdr_tag(hdr), len = rec_hdr_len(hdr);
@@ -258,7 +302,7 @@ int32_t Profile::scan_region(uint8_t *loaded, bool trace)
 		if(tag == NTAG_END) {
 			if(len != 0) {
 				if(trace) journal.jprintf_time("CFG: непустая запись END профилей, длина %u\n", (unsigned)len);
-				return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+				return badRecord(tag, "invalid END length");
 			}
 			// Для пустой области CRC подтверждает формат, даже если нужна лишь длина.
 			if(loaded || addr == I2C_PROFILE_EEPROM + REC_HDR_SIZE) {
@@ -266,35 +310,52 @@ int32_t Profile::scan_region(uint8_t *loaded, bool trace)
 				if(readEEPROM_I2C(addr, (uint8_t*)&stored, sizeof(stored))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 				crc = calc_crc16(hdr, REC_HDR_SIZE, crc);
 				if(crc != stored) {
+					if(i2cBootLog) journal.jprintf("   Profiles          ERROR, tag 0x%04X, CRC16 mismatch: stored %04X, calculated %04X\n",
+					                               unsigned(firstTag), unsigned(stored), unsigned(crc));
 					if(trace) journal.jprintf_time("CFG: CRC профилей рассчитана %04x, ожидалась %04x\n", crc, stored);
 					return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
 				}
 			}
+			if(i2cBootLog) journal.jprintf("   Profiles          OK, tag 0x%04X, %u of %u slots in use\n",
+			                               unsigned(firstTag), used, unsigned(I2C_PROFIL_NUM));
 			return addr - I2C_PROFILE_EEPROM + sizeof(uint16_t);
 		}
-		if(tag != NTAG_Profile || len != 1 + sizeof(ProfileSlot) ||
+		const bool legacy = tag == NTAG_ProfileLegacy;
+		if((!legacy && tag != NTAG_Profile) || len != 1 + (legacy ? 304 : sizeof(ProfileSlot)) ||
 		   len + REC_HDR_SIZE + sizeof(uint16_t) > I2C_SCHEDULER_EEPROM - addr) {
 			if(trace) journal.jprintf_time("CFG: неверная запись профиля, тег %u, длина %u\n", (unsigned)tag, (unsigned)len);
-			return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+			return badRecord(tag, "invalid tag or length");
 		}
 		uint8_t &slot = hdr[REC_HDR_SIZE];
 		if(readEEPROM_I2C(addr, &slot, 1)) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 		if(slot >= I2C_PROFIL_NUM || seen[slot]) {
 			if(trace) journal.jprintf_time("CFG: недопустимый или повторный слот профиля %u\n", (unsigned)slot);
-			return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+			return badRecord(tag, "invalid or duplicate slot");
 		}
 		seen[slot] = 1;
+		if(!used++) firstTag = tag;
 		if(loaded) {
-			if(readEEPROM_I2C(addr + 1, (uint8_t*)&cache[slot], sizeof(ProfileSlot))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
+			uint8_t oldSlot[304];
+			uint8_t *dst = legacy ? oldSlot : reinterpret_cast<uint8_t *>(&cache[slot]);
+			if(readEEPROM_I2C(addr + 1, dst, len - 1)) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 			crc = calc_crc16(hdr, sizeof(hdr), crc);
-			crc = calc_crc16((uint8_t*)&cache[slot], sizeof(ProfileSlot), crc);
+			crc = calc_crc16(dst, len - 1, crc);
+			if(legacy) load_legacy_profile_slot(cache[slot], oldSlot);
+			else {
+				auto &profile = cache[slot];
+				profile.dataProfile.flags &= 1;
+				profile.SaveON.flags &= 1;
+				profile.Cool.flags &= 3;
+				profile.Heat.flags &= 3;
+				profile.Boiler.flags &= 0x7ff;
+			}
 			cache_crc[slot] = cache_crc_of(cache[slot]);
 			loaded[slot] = 0xaa;
 		}
 		addr += len;
 	}
 	if(trace) journal.jprintf_time("CFG: нет записи END в профилях\n");
-	return ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+	return badRecord(firstTag, "missing END record");
 }
 
 // Сделать слот кеша текущим профилем. Заменяет чтение из EEPROM: после
@@ -314,7 +375,6 @@ uint8_t Profile::cache_copy(int8_t num)
 	memcpy(&Cool, &sl.Cool, sizeof(Cool));
 	memcpy(&Heat, &sl.Heat, sizeof(Heat));
 	memcpy(&Boiler, &sl.Boiler, sizeof(Boiler));
-	memcpy(&DailySwitch, &sl.DailySwitch, sizeof(DailySwitch));
 	magic = 0xaa;
 	crc16 = cache_crc[num];
 #ifdef TBOILER   // сальмонелла меняет верхнюю границу датчика бойлера
@@ -355,15 +415,23 @@ int8_t Profile::cache_load_all(bool trace)
 	uint8_t loaded[I2C_PROFIL_NUM];
 	memset(loaded, PROFILE_EMPTY, sizeof(loaded));
 	int32_t result = region_format();
+	if(i2cBootLog && result == ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA))
+		journal.jprintf("   Profiles          ERROR, unknown section format\n");
 	if(result > 0) {
 		result = scan_region(loaded, trace);
 		if(result >= 0 && trace) journal.jprintf_time("CFG: профили прочитаны, %d байт\n", (int)result);
 	} else if(result == 0) {
 		LegacyProfileSizes sz;
-		result = legacy_profile_sizes(HP.Option.ver, &sz, sizeof(magic) + sizeof(crc16))
-		         ? cache_load_legacy(sz, loaded, trace) : cache_load_fixed(loaded, trace);
+		if(legacy_profile_sizes(HP.Option.ver, &sz, sizeof(magic) + sizeof(crc16))) {
+			result = cache_load_legacy(sz, loaded, trace);
+		} else {
+			if(i2cBootLog) journal.jprintf("   Profiles          ERROR, untagged, unknown layout\n");
+			result = ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA);
+		}
 	}
 	if(result < 0) {
+		if(i2cBootLog && result != ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA))
+			journal.jprintf("   Profiles          ERROR, I2C read failed, code %d\n", int(result));
 		if(trace) journal.jprintf_time("CFG: чтение профилей не удалось (%d)\n", (int)result);
 		return cache_load_error = result;
 	}
@@ -372,52 +440,7 @@ int8_t Profile::cache_load_all(bool trace)
 	return OK;
 }
 
-// Читает слоты формата 147 в кеш и отмечает проверенные слоты в loaded.
-// Возвращает OK либо отрицательный код чтения или CRC.
-int8_t Profile::cache_load_fixed(uint8_t *loaded, bool trace)
-{
-	// Слоты 5..9 старой раскладки сюда не попадают: цикл идёт до нового
-	// I2C_PROFIL_NUM. Так и задумано - число профилей сокращено, старшие
-	// отбрасываются при конверсии. Шаг по носителю остаётся прежним, он
-	// задан get_sizeProfile(), а не числом слотов.
-	uint8_t used = 0, bad = 0;
-	for(uint8_t i = 0; i < I2C_PROFIL_NUM; i++) {
-		int32_t adr = I2C_PROFILE_EEPROM + (int32_t)get_sizeProfile() * i;
-		uint8_t m = PROFILE_EMPTY;
-		if(readEEPROM_I2C(adr, &m, sizeof(m))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
-		memset(&cache[i], 0, sizeof(cache[i]));
-		cache_crc[i] = 0;
-		if(m != 0xaa) continue;                       // слот не использован - читать нечего
-		adr += sizeof(magic);
-		uint16_t stored;
-		if(readEEPROM_I2C(adr, (uint8_t*)&stored, sizeof(stored))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
-		adr += sizeof(crc16);
-		ProfileSlot &sl = cache[i];
-		if(   readEEPROM_I2C(adr, (uint8_t*)&sl.dataProfile, sizeof(sl.dataProfile))
-		   || readEEPROM_I2C(adr += sizeof(sl.dataProfile), (uint8_t*)&sl.SaveON, sizeof(sl.SaveON))
-		   || readEEPROM_I2C(adr += sizeof(sl.SaveON), (uint8_t*)&sl.Cool, sizeof(sl.Cool))
-		   || readEEPROM_I2C(adr += sizeof(sl.Cool), (uint8_t*)&sl.Heat, sizeof(sl.Heat))
-		   || readEEPROM_I2C(adr += sizeof(sl.Heat), (uint8_t*)&sl.Boiler, sizeof(sl.Boiler))
-		   || readEEPROM_I2C(adr += sizeof(sl.Boiler), (uint8_t*)&sl.DailySwitch, sizeof(sl.DailySwitch))) {
-			return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
-		}
-		used++;
-		cache_crc[i] = stored;
-		if(cache_crc_of(sl) != stored) {              // слот в EEPROM испорчен
-			bad++;
-		} else loaded[i] = 0xaa;
-	}
-	if(trace) journal.jprintf_time("CFG: профили прочитаны: %d used, %d bad, slots %d..%d dropped\n",
-	                used, bad, (int)I2C_PROFIL_NUM, (int)I2C_PROFIL_NUM_LEGACY - 1);
-	return bad ? ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA) : OK;
-}
-
-// Чтение профилей СТАРЫХ эпох (формат до версии 147) в кеш.
-//
-// Чистое чтение: запись идёт только в новом формате и только по сохранению,
-// поэтому читателю писать нечего.
-
-// Читает слоты до формата 147 по размерам sz и отмечает проверенные слоты в loaded.
+// Читает позиционные слоты форматов 139–149 по размерам sz и отмечает проверенные слоты в loaded.
 // Возвращает OK либо отрицательный код чтения или CRC.
 int8_t Profile::cache_load_legacy(const LegacyProfileSizes &sz, uint8_t *loaded, bool trace)
 {
@@ -436,23 +459,17 @@ int8_t Profile::cache_load_legacy(const LegacyProfileSizes &sz, uint8_t *loaded,
 		if(readEEPROM_I2C(adr + sizeof(magic), (uint8_t*)&stored, sizeof(stored))) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 		adr += sizeof(magic) + sizeof(crc16);
 
-		struct { uint16_t had; uint8_t *to; uint16_t want; } blk[] = {
-			{ sz.dataProfile, (uint8_t*)&cache[i].dataProfile, sizeof(cache[i].dataProfile) },
-			{ sz.SaveON,      (uint8_t*)&cache[i].SaveON,      sizeof(cache[i].SaveON)      },
-			{ sz.HeatCool,    (uint8_t*)&cache[i].Cool,        sizeof(cache[i].Cool)        },
-			{ sz.HeatCool,    (uint8_t*)&cache[i].Heat,        sizeof(cache[i].Heat)        },
-			{ sz.Boiler,      (uint8_t*)&cache[i].Boiler,      sizeof(cache[i].Boiler)      },
-			{ sz.DailySwitch, (uint8_t*)&cache[i].DailySwitch, sizeof(cache[i].DailySwitch) },
-		};
+		const uint16_t sizes[] = {sz.dataProfile, sz.SaveON, sz.HeatCool,
+		                          sz.HeatCool, sz.Boiler, sz.DailySwitch};
 		uint16_t crc = 0xFFFF;
 		bool ok = true;
-		for(uint8_t b = 0; b < sizeof(blk)/sizeof(blk[0]); b++) {
-			uint16_t n = blk[b].had;
+		for(uint8_t b = 0; b < sizeof(sizes)/sizeof(sizes[0]); b++) {
+			uint16_t n = sizes[b];
 			if(n == 0) continue;            // в той версии поля не было
 			if(n > sizeof(tmp)) { ok = false; break; }
 			if(readEEPROM_I2C(adr, tmp, n)) return ErrorNumber(ErrorCatalog::Code::kPROFILE_READ);
 			crc = calc_crc16(tmp, n, crc);  // сумма считается по СТАРОЙ раскладке
-			memcpy(blk[b].to, tmp, n <= blk[b].want ? n : blk[b].want);
+			if(b < 5) load_legacy_profile_block(cache[i], b, tmp, n);
 			adr += n;
 		}
 		if(!ok || crc != stored) { bad++; continue; }   // слот испорчен - не берём
@@ -460,6 +477,9 @@ int8_t Profile::cache_load_legacy(const LegacyProfileSizes &sz, uint8_t *loaded,
 		cache_crc[i] = cache_crc_of(cache[i]);          // сумма уже по НОВОЙ раскладке
 		used++;
 	}
+	if(i2cBootLog) journal.jprintf(bad ? "   Profiles          ERROR, untagged, validation failed for %u slots\n" :
+	                                    "   Profiles          OK, untagged, %u of %u slots in use\n",
+	                               unsigned(bad ? bad : used), unsigned(I2C_PROFIL_NUM));
 	if(trace) journal.jprintf_time("CFG: профили прочитаны в формате %d: %d used, %d bad\n", HP.Option.ver, used, bad);
 	return bad ? ErrorNumber(ErrorCatalog::Code::kPROFILE_DATA) : OK;
 }
@@ -475,7 +495,6 @@ void Profile::cache_store(int8_t num)
 	memcpy(&sl.Cool, &Cool, sizeof(sl.Cool));
 	memcpy(&sl.Heat, &Heat, sizeof(sl.Heat));
 	memcpy(&sl.Boiler, &Boiler, sizeof(sl.Boiler));
-	memcpy(&sl.DailySwitch, &DailySwitch, sizeof(sl.DailySwitch));
 	cache_magic[num] = 0xaa;
 	cache_crc[num] = cache_crc_of(sl);
 }
@@ -505,12 +524,11 @@ int16_t  Profile::save(int8_t num)
   // Область профилей - поток записей, отдельный слот в ней не переписать.
   // Поэтому запись профиля это "положить в кеш и переписать область".
   magic = 0xaa;
-  dataProfile.len = get_sizeProfile();          // длина данных профиля
   dataProfile.saveTime = rtcSAM3X8.unixtime();  // запомнить время сохранения профиля
   cache_store(num);
   int16_t ret = save_region();
   if(ret > 0) update_list(num);                 // обновить список
-  return ret > 0 ? dataProfile.len : ret;
+  return ret > 0 ? get_sizeProfile() : ret;
 }
 
 
@@ -650,7 +668,7 @@ int32_t Profile::erase(int8_t num)
    cache_magic[num] = PROFILE_EMPTY;
    int16_t ret = save_region();
    if(ret < 0) cache_magic[num] = previous;
-   return ret > 0 ? dataProfile.len : ret;
+   return ret > 0 ? get_sizeProfile() : ret;
 }
 
 // Список для веб-API: те же правила, что у update_list (записанные слоты, разрешённые в списке или текущий)

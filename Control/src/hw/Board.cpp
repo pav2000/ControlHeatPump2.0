@@ -273,10 +273,14 @@ void SD_ReadMode(void)
 	if(want != applied) { applied = want; sdMultiBlockRead = want; }
 }
 
-// Инициализация СД карты
-// возврат true - если успешно, false - карты нет работаем без нее
+// Признак успешного подсчёта свободных кластеров текущего тома SD.
+bool sdFreeClustersReady = false;
+
+// Инициализирует SD, считает свободные кластеры и проверяет наличие веб-индекса.
+// Возвращает 0 при недоступности карты, 1 без веб-индекса или 2 с индексом.
 uint8_t initSD(void)
 {
+	sdFreeClustersReady = false;
 	boolean success = false;   // флаг успешности инициализации
 	journal.jprintf("Init SD card: ");
 #ifdef NO_SD_CONTROL                // Если реализован механизм проверки наличия карты в слоте (выключатель в слоте карты)
@@ -311,7 +315,10 @@ uint8_t initSD(void)
 	journal.jprintf((char*) " Volume is FAT%d\n", int(card.vol()->fatType()));
 	journal.jprintf((char*) " blocksPerCluster: %d\n", int(card.vol()->blocksPerCluster()));
 	journal.jprintf((char*) " clusterCount: %d\n", (int)(card.vol()->clusterCount()));
-	journal.jprintf((char*) " freeSpace: %.2f Mb\n", (float) 0.000512 * card.vol()->freeClusterCount() * card.vol()->blocksPerCluster());
+	const int32_t free = card.vol()->freeClusterCount();
+	sdFreeClustersReady = free >= 0;
+	if(sdFreeClustersReady)
+		journal.jprintf((char*) " freeSpace: %.2f Mb\n", (float) 0.000512 * free * card.vol()->blocksPerCluster());
 
 	// 3. Проверка наличия индексного файла
 	if(!card.exists(INDEX_FILE)) {

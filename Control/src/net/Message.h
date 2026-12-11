@@ -22,6 +22,7 @@
 // ---------------------------------------------------------------------------
 #ifndef Message_h
 #define Message_h
+#include "Network.h" // SavedIPv4
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
 #include "NotifyQueue.h"                          // очередь ожидающих уведомлений
 #include "../core/Protections.h"
@@ -81,7 +82,7 @@ struct type_messageHP
  uint16_t flags;                             // Флаги уведомлений до 16 флагов
 // настройки соединения с SMTP
  char smtp_server[32];                       // Адрес сервера
- IPAddress smtp_serverIP;                    // IP Адрес сервера  
+ SavedIPv4 smtp_serverIP;                    // IP Адрес сервера
  uint16_t smtp_port;                         // Адрес порта сервера 
  char smtp_login[32];                        // логин сервера если включена авторизация
  char smtp_password[16];                     // пароль сервера если включена авторизация
@@ -89,7 +90,7 @@ struct type_messageHP
  char smtp_RCPTTo[32];                       // адрес получателя  
 // Настройка СМС
  SMS_SERVICE sms_service;                    // сервис отправки смс
- IPAddress sms_serviceIP;                    // IP Адрес сервера  смс
+ SavedIPv4 sms_serviceIP;                    // IP Адрес сервера  смс
  char sms_phone[16];                         // телефон куда отправляется смс
  char sms_p1[40];                            // первый параметр для отправки смс
  char sms_p2[40];                            // второй параметр для отправки смс
@@ -97,8 +98,7 @@ struct type_messageHP
  int16_t mTIN;                               // Критическая температура в доме (если меньше то генерится уведомление)
  int16_t mTBOILER;                           // Критическая температура бойлера (если меньше то генерится уведомление)
  int16_t mTCOMP;                             // Критическая температура компрессора (если больше то генерится уведомление)
- int16_t P1,P2;
-};
+} __attribute__((packed));
 // Само уведомление (данные)
 struct type_messageData
 {

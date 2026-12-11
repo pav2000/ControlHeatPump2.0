@@ -545,7 +545,7 @@ static bool sendGeneratedWebFile(char *filename, uint8_t thread, SdFile &webFile
 }
 
 // Отправляет файл filename с выбранного носителя или генерирует его.
-// Ответ передаёт в сокет потока thread, значение не возвращает.
+// Ответ передаёт в сокет потока thread. При переинициализации SD сбрасывает признак подсчёта места.
 void readFileSD(char *filename, uint8_t thread)
 {
 	SdFile webFile;
@@ -567,6 +567,7 @@ void readFileSD(char *filename, uint8_t thread)
 			{
 				if(card.cardErrorCode() > SD_CARD_ERROR_NONE && card.cardErrorCode() < SD_CARD_ERROR_READ
 						&& card.cardErrorData() == 255) { // reinit card
+					sdFreeClustersReady = false;
 					if(card.begin(PIN_SPI_CS_SD, SD_SCK_MHZ(SD_CLOCK))) {
 						if(webFile.open(filename, O_READ)) goto xFileFound;
 					} else {
@@ -703,7 +704,13 @@ const char LOAD_SD_END[]     = "*SD_CARD_END*";   // Идентификатор 
 // Заливка морды (WebUpload.h): состояние между запросами, меняется под замком сети
 static WebUpload webUpload;
 
-bool webUploadBusy(void) { return WebUpload_Busy(&webUpload); }
+// Возвращает признак загрузки веб-файлов. Без замка можно читать только фазу.
+// При includeStale=false под замком исключает сеансы, брошенные по тайм-ауту.
+bool webUploadBusy(bool includeStale)
+{
+	return WebUpload_Busy(&webUpload) &&
+	       (includeStale || (uint32_t)(millis() - webUpload.tick) < WEB_UPLOAD_STALE_MS);
+}
 
 // Запись принятого куска на носитель: сколько записано
 typedef int32_t (*UploadWrite)(void *file, const uint8_t *p, int32_t n);
@@ -827,7 +834,7 @@ static TYPE_RET_POST rejectSettingsFile(const char *reason, TYPE_RET_POST respon
 }
 
 // Разбирает size байтов POST из inPtr потока thread. При импорте настроек использует outBuf.
-// Возвращает индекс ответа из postRet.
+// Возвращает индекс ответа из postRet. В конце записи на SD читает готовый счётчик места.
 // SEM-HOLD: xWebThreadSemaphore — замок принадлежит вызывающему.
 TYPE_RET_POST parserPOST(uint8_t thread, uint16_t size)
 {
@@ -943,7 +950,16 @@ xLenErr:
 				journal.jprintf("%s: Unable to finish upload!\n", (char*) __FUNCTION__);
 				return pLOAD_ERR;
 			}
-			journal.jprintf_time("Ok, %d files uploaded, free %.1f KB\n", webUpload.files, media == UPL_FLASH ? (float)SerialFlash.free_size() / 1024 : (float)card.vol()->freeClusterCount() * card.vol()->blocksPerCluster() * 512 / 1024);
+			if(media == UPL_FLASH) {
+				journal.jprintf_time("Ok, %d files uploaded, free %.1f KB\n", webUpload.files, (float)SerialFlash.free_size() / 1024);
+			} else {
+				if(MAINTAIN_FREE_CLUSTER_COUNT && sdFreeClustersReady) {
+					const int32_t free = card.vol()->freeClusterCount();
+					journal.jprintf_time("Ok, %d files uploaded, free %.1f KB\n", webUpload.files, (float)free * card.vol()->blocksPerCluster() / 2);
+				} else {
+					journal.jprintf_time("Ok, %d files uploaded, free space unknown\n", webUpload.files);
+				}
+			}
 			return pLOAD_OK;
 		} else { // загрузка отдельных файлов веб морды
 			if(!WebUpload_File(&webUpload, millis())) {

@@ -36,6 +36,9 @@
  * по сохранению. Старые эпохи профилей читает Profile::cache_load_legacy - в ОЗУ.
  */
 
+// Включает строки о секциях только на время стартового чтения I²C.
+extern bool i2cBootLog;
+
 // Версия формата, начиная с которой запись идёт новым каркасом.
 // Всё, что меньше, читается кодом из этого файла.
 #define SETTINGS_VER_NEW   150
@@ -56,19 +59,8 @@ bool legacy_profile_sizes(uint8_t ver, LegacyProfileSizes *s, uint16_t hdr_size)
 // До версии 145 у расписания не было контрольной суммы.
 bool legacy_scheduler_has_crc(uint8_t ver);
 
-// Для devEEV::after_load. В версии 128 флаги ЭРВ лежали
-// в поле верхней границы перегрева.
-void legacy_eev_flags(uint8_t ver, uint16_t *flags, uint8_t *OHCor_TDIS_TCON_MAX);
-
 // До версии 139 счётчики лежали по другой схеме.
 bool legacy_motohour_needed(uint8_t ver);
-
-// До версии 134 настройки пересохранялись сразу после чтения.
-bool legacy_resave_after_load(uint8_t ver);
-
-// Сериализует чтение и запись настроек, профилей и расписания.
-
-
 
 // Сериализует операции над областями настроек между вебом и задачей ТН.
 class SettingsLock {

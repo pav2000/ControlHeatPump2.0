@@ -100,10 +100,8 @@ int8_t devOmronMX2::initFC()
   pin = PIN_DEVICE_FC;
   _data.level0=0;                                  // Отсчеты ЦАП соответсвующие 0   мощности
   _data.level100=4096;                             // Отсчеты ЦАП соответсвующие 100 мощности
-  _data.reservedLevelOff=10;                       // Прежнее начальное значение для двоичного формата.
   #endif
   flags=0x00;                               		 // флаги  0 - наличие FC
-  _data.setup_flags=0x00;                                // флаги
 #ifdef DEMO
   if(DEVICEFC) {
       SETBIT1(flags, fFC);

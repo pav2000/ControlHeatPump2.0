@@ -75,7 +75,9 @@ void Journal::_unlock(void) { lockGive(xJournalSemaphore); }
 // ---- Класс системный журнал пишет в консоль и в память ----
 //  Журнал лежит в микросхеме I2C, какая именно - выбирается в Config.h
 // ---------------------------------------------------------------------------
-// Инициализация
+// Восстанавливает границы I2C-журнала при старте.
+// Создаёт пустой журнал, если два полных прохода подтвердили отсутствие границ.
+// При сбое I2C регистрирует предупреждение и оставляет память без записи.
 void Journal::Init()
 {
 	err = JournalStatus::Ok;
@@ -88,8 +90,6 @@ void Journal::Init()
 	lostReported = 0;
 
 	uint8_t eepStatus = 0;
-	uint16_t i;
-	char *ptr;
 
 	if((eepStatus = eepromI2C.begin(I2C_SPEED)) != 0)  // Инициализация памяти; код возврата, а не результат сравнения (приоритет операций)
 	{
@@ -106,26 +106,33 @@ void Journal::Init()
 		return;
 	}
 
-	for(i = 0; i < JOURNAL_LEN / W5200_MAX_LEN; i++)   // поиск журнала начала и конца, для ускорения читаем по W5200_MAX_LEN байт
-	{
-		Watchdog_AliveHere();
-		SerialDbg.print(".");
-		if(readEEPROM_I2C(I2C_JOURNAL_START + i * W5200_MAX_LEN, (byte*) &bufI2C,W5200_MAX_LEN)) {
-			err = JournalStatus::ReadFailed;
-			HP.set_Warning(ErrorCatalog::Code::kJOURNAL, "journal", static_cast<uint16_t>(err), "Не удалось прочитать I2C-журнал", false, true);
-			return;
+	// Каждый проход проверяет обе границы заново.
+	for(uint8_t pass = 0; pass < 2; ++pass) {
+		bufferTail = bufferHead = -1;
+		for(uint16_t i = 0; i < JOURNAL_LEN / W5200_MAX_LEN; i++)   // поиск журнала начала и конца, для ускорения читаем по W5200_MAX_LEN байт
+		{
+			char *ptr;
+			Watchdog_AliveHere();
+			SerialDbg.print(".");
+			if(readEEPROM_I2C(I2C_JOURNAL_START + i * W5200_MAX_LEN, (byte*) &bufI2C,W5200_MAX_LEN)) {
+				bufferTail = bufferHead = -1;
+				err = JournalStatus::ReadFailed;
+				HP.set_Warning(ErrorCatalog::Code::kJOURNAL, "journal", static_cast<uint16_t>(err), "Не удалось прочитать I2C-журнал", false, true);
+				return;
+			}
+			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_HEAD, W5200_MAX_LEN)) != NULL) {
+				bufferHead=i*W5200_MAX_LEN+(ptr-bufI2C);
+			}
+			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_TAIL ,W5200_MAX_LEN)) != NULL) {
+				bufferTail=i*W5200_MAX_LEN+(ptr-bufI2C);
+			}
+			if((bufferTail >= 0) && (bufferHead >= 0)) break;
 		}
-		if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_HEAD, W5200_MAX_LEN)) != NULL) {
-			bufferHead=i*W5200_MAX_LEN+(ptr-bufI2C);
-		}
-		if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_TAIL ,W5200_MAX_LEN)) != NULL) {
-			bufferTail=i*W5200_MAX_LEN+(ptr-bufI2C);
-		}
-		if((bufferTail >= 0) && (bufferHead >= 0)) break;
+		if(bufferTail >= 0 && bufferHead >= 0) break;
 	}
 	if(bufferTail < 0 || bufferHead < 0) {
-		err = JournalStatus::ReadFailed;
-		HP.set_Warning(ErrorCatalog::Code::kJOURNAL, "journal", static_cast<uint16_t>(err), "Не найдены границы I2C-журнала", false, true);
+		SerialDbg.println("I2C journal boundaries missing after two scans.");
+		Format();
 		return;
 	}
 	if(bufferTail < bufferHead) full = 1;                   // Буфер полный

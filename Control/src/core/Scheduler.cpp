@@ -207,6 +207,7 @@ int8_t Scheduler::save_locked(void)
     // расписание, сохранённое раньше настроек, ничего не ломает.
     uint8_t hdr[REC_HDR_SIZE];
     rec_hdr_put(hdr, NTAG_Scheduler, sizeof(sch_data));
+    sch_data.Flags &= 1;
     uint16_t crc16 = get_crc16((uint8_t *)&sch_data);
     int8_t err = ErrorNumber(ErrorCatalog::Code::kSETTINGS_WRITE);
     if(!writeEEPROM_I2C(I2C_SCHEDULER_EEPROM, hdr, sizeof(hdr)) &&
@@ -268,16 +269,23 @@ int16_t Scheduler::load(uint8_t *data, uint8_t version)
 {
 	uint32_t base;
 	uint16_t len;
-	int16_t ret = read_region(base, len);
+	bool legacy;
+	int16_t ret = read_region(base, len, &legacy);
 	if(ret != OK) {
-		if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: ошибка области расписания (%d)\n", (int)ret);
+		if(i2cBootLog) journal.jprintf("   Schedule          ERROR, invalid header, code %d\n", int(ret));
+		else if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: ошибка области расписания (%d)\n", int(ret));
 		return ret;
 	}
+const char *tag = base == I2C_SCHEDULER_EEPROM ? "untagged" : legacy ? "tag 0x5AA5" : "tag 0x5BA5";
+	const char *crcNote = ", CRC16 not checked";
 #ifdef LOAD_VERIFICATION
 	if(base != I2C_SCHEDULER_EEPROM || legacy_scheduler_has_crc(version ? version : HP.Option.ver)) {
 		ret = check_crc16_eeprom(base, len);
+		crcNote = "";
 		if(ret != OK) {
-			if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: ошибка проверки расписания (%d)\n", (int)ret);
+			if(i2cBootLog) journal.jprintf("   Schedule          ERROR, %s, %s\n", tag,
+			                               ret == ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA) ? "CRC16 mismatch" : "I2C read failed");
+			else if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: ошибка проверки расписания (%d)\n", int(ret));
 			return ret;
 		}
 	}
@@ -303,9 +311,11 @@ int16_t Scheduler::load(uint8_t *data, uint8_t version)
 		}
 	}
 	if(fail) {
-		if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: чтение расписания не удалось\n");
+		if(i2cBootLog) journal.jprintf("   Schedule          ERROR, %s, I2C read failed\n", tag);
+		else if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: чтение расписания не удалось\n");
 		return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
 	}
+	d->Flags = legacy ? (d->Flags >> 1) & 1 : d->Flags & 1;
 	fix_loaded(d, lost);
 	ret = sizeof(*d);
 	if(data) {                                            // экспорт: за данными контрольная сумма уже обработанных данных
@@ -317,7 +327,9 @@ int16_t Scheduler::load(uint8_t *data, uint8_t version)
 		memcpy(&sch_data, d, sizeof(sch_data));
 		if(suspended) xTaskResumeAll();
 	}
-	if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: расписание прочитано, %u байт из EEPROM\n", (unsigned)len);
+	if(i2cBootLog) journal.jprintf("   Schedule          OK, %s, %u calendars%s\n", tag,
+	                               unsigned(len == SCHEDULER_LEN_NEW ? MAX_CALENDARS : MAX_CALENDARS_OLD), crcNote);
+	else if(!data && DBG_ON(DBG_CFG)) journal.jprintf_time("CFG: расписание прочитано, %u байт из EEPROM\n", unsigned(len));
 	return ret;
 }
 
@@ -345,7 +357,7 @@ uint16_t Scheduler::file_data_len(const uint8_t *buf, uint16_t avail, uint16_t h
 
 // Загружает расписание из buf длиной avail, hint задаёт ожидаемую длину или 0.
 // Возвращает OK либо код ошибки формата или CRC.
-int8_t Scheduler::loadFromBuf(byte *buf, uint16_t avail, uint16_t hint, bool trace)
+int8_t Scheduler::loadFromBuf(byte *buf, uint16_t avail, uint16_t hint, bool trace, bool legacy)
 {
 	const uint16_t len = file_data_len(buf, avail, hint);
 	if(!len) {
@@ -355,6 +367,7 @@ int8_t Scheduler::loadFromBuf(byte *buf, uint16_t avail, uint16_t hint, bool tra
 	bool lost = false;
 	if(len == SCHEDULER_LEN_NEW) memcpy((byte *) &sch_data, buf, sizeof(sch_data));
 	else lost = unpack_old(&sch_data, buf);
+	sch_data.Flags = legacy ? (sch_data.Flags >> 1) & 1 : sch_data.Flags & 1;
 	fix_loaded(&sch_data, lost);
 	if(trace) journal.jprintf_time("CFG: расписание из файла, %u байт, CRC16=%04X\n",
 	                              (unsigned)(len + 2), (unsigned)rec_hdr_tag(buf + len));
@@ -371,12 +384,14 @@ uint16_t Scheduler::get_crc16(uint8_t *data)
 
 // Читает заголовок расписания из EEPROM. Возвращает OK с адресом base и длиной len
 // либо код ошибки чтения или размера.
-int8_t Scheduler::read_region(uint32_t &base, uint16_t &len)
+int8_t Scheduler::read_region(uint32_t &base, uint16_t &len, bool *legacy)
 {
 	uint8_t hdr[REC_HDR_SIZE];
 	base = I2C_SCHEDULER_EEPROM;
 	if(readEEPROM_I2C(base, hdr, sizeof(hdr))) return ErrorNumber(ErrorCatalog::Code::kSETTINGS_READ);
-	if(rec_hdr_tag(hdr) == NTAG_Scheduler) {
+	const uint16_t tag = rec_hdr_tag(hdr);
+	if(legacy) *legacy = tag != NTAG_Scheduler;
+	if(tag == NTAG_Scheduler || tag == NTAG_SchedulerLegacy) {
 		len = rec_hdr_len(hdr);
 		if(len != SCHEDULER_LEN_NEW && len != SCHEDULER_LEN_OLD) {
 			return ErrorNumber(ErrorCatalog::Code::kSETTINGS_DATA);

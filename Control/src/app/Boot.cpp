@@ -428,13 +428,22 @@ x_I2C_init_std_message:
 
 	// 6. Чтение ЕЕПРОМ, надо раньше чем инициализация носителей веб морды, что бы знать откуда грузить
 	journal.jprintf("4. Load data from I2C memory . . .\n");
-	if(HP.load_motoHour() == MotoHourLoad::Empty)           // Загрузить счетчики ТН,
-	{
-		journal.jprintf(" I2C memory is empty, a default settings will be used!\n");
-		HP.save_motoHour();
+	i2cBootLog = true;
+	const auto counters = HP.load_motoHour();
+	if(counters == MotoHourLoad::Empty) {
+		journal.jprintf("   Runtime counters  No data\n");
+		const int8_t saved = HP.save_motoHour();
+		journal.jprintf(saved == OK ? "   Result            Default settings in use.\n" :
+		                              "   Result            Partial load.\n");
 	} else {
-		HP.load_all((uint8_t *)Socket[0].outBuf, sizeof(Socket[0].outBuf));     // читатель выбирается по версии, см. Settings.cpp
+		if(counters == MotoHourLoad::ReadFailed) journal.jprintf("   Runtime counters  ERROR, I2C read failed\n");
+		const int32_t result = HP.load_all((uint8_t *)Socket[0].outBuf, sizeof(Socket[0].outBuf));
+		if(result < 0 || counters != MotoHourLoad::Loaded) journal.jprintf("   Result            Partial load.\n");
+		else if(HP.Option.ver < VER_SAVE)
+			journal.jprintf("   Result            All sections loaded. The next save will upgrade the format to %u.\n", unsigned(VER_SAVE));
+		else journal.jprintf("   Result            All sections loaded.\n");
 	}
+	i2cBootLog = false;
 	// обновить хеш для пользователей
 	HP.set_hashUser();
 	HP.set_hashAdmin();
