@@ -20,7 +20,7 @@
  * Статистика и история: отдельная единица трансляции.
  *
  * Statistics.h тянет Constant.h, а с ним Config.h, поэтому шесть условий
- * (STATS_DO_NOT_SAVE, STATS_USE_BUFFER_FOR_SAVING, STATS_SKIP_COP_WHEN_RELAY_ON,
+ * (STATS_DO_NOT_SAVE, STATS_SKIP_COP_WHEN_RELAY_ON,
  * USE_ELECTROMETER_SDM, EEV_DEF, TEST_BOARD) разрешаются так же, как в главной
  * единице трансляции. Проверено сверкой размеров методов.
  */
@@ -751,7 +751,7 @@ void Statistics::SendFileData(uint8_t thread, SdFile *File, char *filename, bool
 		spiBusDeselectAll();
 		// Серия блоков одной командой CMD18 (настройка «Многоблочное чтение SD»): сколько влезает в пакет, до блока из ОЗУ или конца файла.
 		// Без настройки или после отказа CMD18 - по одному блоку, как раньше. На блок CMD17 карта тратит 0,05-0,3 мс доступа, CMD18 - один раз.
-		const uint8_t room = (W5200_MAX_LEN - readed) / SD_BLOCK;
+		const uint8_t room = (NET_CHUNK_SIZE - readed) / SD_BLOCK;
 		uint8_t nb = SD_BlockRun(i, bend, CurrentBlock, HistoryCurrentBlock, sdMultiBlockRead ? room : 1);
 		if(nb == 0) {
 			if(i == CurrentBlock) memcpy(_buffer_ + readed, stats_buffer, SD_BLOCK);
@@ -782,7 +782,7 @@ void Statistics::SendFileData(uint8_t thread, SdFile *File, char *filename, bool
 			}
 			readed += SD_BLOCK;
 		}
-		if(!send && readed <= W5200_MAX_LEN - SD_BLOCK) continue;   // как прежде: без маркера конца хвост после последнего блока не досылается
+		if(!send && readed <= NET_CHUNK_SIZE - SD_BLOCK) continue;   // как прежде: без маркера конца хвост после последнего блока не досылается
 		if(!SendFileChunk(thread, &readed, noMarkers, eod)) {
 			journal.jprintf(" Error send %s\n", filename);
 			failed = true;
@@ -943,7 +943,7 @@ xFoundStart:
 			if(strncmp(pos, TimeEnd, len_Time) > 0) {
 				readed = (uint8_t*)pos - _buffer_;
 				bendfile = 0; // stop
-			} else if(readed <= W5200_MAX_LEN - SD_BLOCK) continue;
+			} else if(readed <= NET_CHUNK_SIZE - SD_BLOCK) continue;
 		} else bendfile = 0;
 		if(step) {							// отправляются только целые строки, остаток последней остаётся в начале буфера
 			uint32_t done = readed;
@@ -964,7 +964,7 @@ xFoundStart:
 			packcnt = 0;
 			SemaphoreGive(xWebThreadSemaphore);
 			_delay(WEB_SEND_FILE_PAUSE);
-			if(SemaphoreTake(xWebThreadSemaphore, W5200_TIME_WAIT) !=pdPASS) {
+			if(SemaphoreTake(xWebThreadSemaphore, NET_LOCK_WAIT_MS) !=pdPASS) {
 				SETBIT1(Socket[thread].flags, fLOCK_LOST);   // web_server по этому флагу не отдаёт чужой замок
 				journal.jprintf("Cant take SEM while sending file!\n");
 				return;
@@ -996,56 +996,47 @@ int8_t Statistics::SaveStats(uint8_t newday)
 	int8_t retval = OK;
 	StatsFileString(rbuf);
 	uint16_t lensav, len = m_strlen(rbuf) + 1;
-#ifdef STATS_USE_BUFFER_FOR_SAVING
+	if(newday != 1 && SemaphoreTake(xWebThreadSemaphore, newday == 0 ? NET_LOCK_WAIT_MS : 0) == pdFALSE) {
+		retval = ErrorNumber(ErrorCatalog::Code::kCONFIG);
+		free(rbuf);
+		return retval;
+	}
+	// Позиция в блоке и запись в stats_buffer - ПОД замком сети. Раньше memcpy стоял до захвата: полночный
+	// SaveStats(2) из ReadSensor правил буфер и CurrentPos одновременно с SaveStats(0) из CommandHP или
+	// выгрузкой файла статистики из веб-потока (она копирует stats_buffer под тем же замком), и блок уходил
+	// на карту, а в браузер - рваным. Если замок не взят, запись не копируется: следующее сохранение
+	// соберёт строку заново.
 	memcpy(stats_buffer + CurrentPos, rbuf, lensav = SD_BLOCK - CurrentPos < len ? SD_BLOCK - CurrentPos : len);
-	if(newday < 2 || lensav != len) { // save when there is no space in buffer
-#endif
-		if(newday != 1 && SemaphoreTake(xWebThreadSemaphore, newday == 0 ? W5200_TIME_WAIT : 0) == pdFALSE) {
-			retval = ErrorNumber(ErrorCatalog::Code::kCONFIG);
-			free(rbuf);
-			return retval;
-		}
-#ifndef STATS_USE_BUFFER_FOR_SAVING
-		// Позиция в блоке и запись в stats_buffer - ПОД замком сети. Раньше memcpy стоял до захвата: полночный
-		// SaveStats(2) из ReadSensor правил буфер и CurrentPos одновременно с SaveStats(0) из CommandHP или
-		// выгрузкой файла статистики из веб-потока (она копирует stats_buffer под тем же замком), и блок уходил
-		// на карту, а в браузер - рваным. Если замок не взят, запись не копируется: следующее сохранение
-		// соберёт строку заново.
-		memcpy(stats_buffer + CurrentPos, rbuf, lensav = SD_BLOCK - CurrentPos < len ? SD_BLOCK - CurrentPos : len);
-#endif
-		spiBusDeselectAll();
-		if(!card.card()->writeBlock(CurrentBlock, stats_buffer)) {
-			Error("save", ID_STATS);
-			// to do - reinit card but in other task
+	spiBusDeselectAll();
+	if(!card.card()->writeBlock(CurrentBlock, stats_buffer)) {
+		Error("save", ID_STATS);
+		// to do - reinit card but in other task
+		retval = ErrorNumber(ErrorCatalog::Code::kSD);
+	} else if(lensav != len){ // next block
+		if(CurrentBlock >= BlockEnd) {
+			Error("File Overflow", ID_STATS);
 			retval = ErrorNumber(ErrorCatalog::Code::kSD);
-		} else if(lensav != len){ // next block
-			if(CurrentBlock >= BlockEnd) {
-				Error("File Overflow", ID_STATS);
+		} else {
+			memset(stats_buffer, 0, SD_BLOCK);
+			memcpy(stats_buffer, rbuf + lensav, len - lensav);
+			if(!card.card()->writeBlock(CurrentBlock + 1, (uint8_t*)stats_buffer)) {
+				Error("save 2", ID_STATS);
 				retval = ErrorNumber(ErrorCatalog::Code::kSD);
-			} else {
-				memset(stats_buffer, 0, SD_BLOCK);
-				memcpy(stats_buffer, rbuf + lensav, len - lensav);
-				if(!card.card()->writeBlock(CurrentBlock + 1, (uint8_t*)stats_buffer)) {
-					Error("save 2", ID_STATS);
+			} else if(newday == 2) { // new day
+				if(CurrentBlock >= BlockEnd) {
+					Error("File Overflow", ID_STATS);
+					retval = ErrorNumber(ErrorCatalog::Code::kCONFIG);
+				} else CurrentBlock++;
+				CurrentPos = len - lensav - 1;
+			} else { // reread current block
+				if(!card.card()->readBlock(CurrentBlock, (uint8_t*)stats_buffer)) {
+					Error("read", ID_STATS);
 					retval = ErrorNumber(ErrorCatalog::Code::kSD);
-				} else if(newday == 2) { // new day
-					if(CurrentBlock >= BlockEnd) {
-						Error("File Overflow", ID_STATS);
-						retval = ErrorNumber(ErrorCatalog::Code::kCONFIG);
-					} else CurrentBlock++;
-					CurrentPos = len - lensav - 1;
-				} else { // reread current block
-					if(!card.card()->readBlock(CurrentBlock, (uint8_t*)stats_buffer)) {
-						Error("read", ID_STATS);
-						retval = ErrorNumber(ErrorCatalog::Code::kSD);
-					}
 				}
 			}
-		} else if(newday == 2) CurrentPos += lensav - 1; // new day
-	    if(newday != 1) SemaphoreGive(xWebThreadSemaphore);
-#ifdef STATS_USE_BUFFER_FOR_SAVING
-	} else CurrentPos += lensav - 1; // new day
-#endif
+		}
+	} else if(newday == 2) CurrentPos += lensav - 1; // new day
+	if(newday != 1) SemaphoreGive(xWebThreadSemaphore);
 	free(rbuf);
 	return retval;
 }
@@ -1057,7 +1048,7 @@ int8_t Statistics::SaveHistory(uint8_t from_web)
 	return OK;
 #endif
 	if(!GETBIT(HP.Option.flags, fHistory) || !HP.get_fSD() || HistoryCurrentBlock == 0) return OK;
-	if(!from_web && SemaphoreTake(xWebThreadSemaphore, W5200_TIME_WAIT) == pdFALSE) return ErrorNumber(ErrorCatalog::Code::kCONFIG);
+	if(!from_web && SemaphoreTake(xWebThreadSemaphore, NET_LOCK_WAIT_MS) == pdFALSE) return ErrorNumber(ErrorCatalog::Code::kCONFIG);
 	int8_t retval = OK;
 	spiBusDeselectAll();
 	if(!card.card()->writeBlock(HistoryCurrentBlock, history_buffer)) {

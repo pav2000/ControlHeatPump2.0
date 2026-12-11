@@ -50,26 +50,9 @@ NtpPacket Ntp_Parse(const uint8_t *p, int len, uint32_t *unix_s)
 	uint32_t ntp = ((uint32_t) p[40] << 24) | ((uint32_t) p[41] << 16) | ((uint32_t) p[42] << 8) | p[43];
 	if(ntp == 0) return NTP_PKT_NOTIME;
 	const uint64_t NTP_TO_UNIX = 2208988800ULL;                         // секунд от 1900 до 1970
-	// Верхнюю границу NTP_MAX_UNIX (2100 год) 32-битные секунды NTP не достают: их эра кончается в 2036
+	// 32-битные секунды этой эры NTP заканчиваются в 2036 году
 	if((uint64_t) ntp < NTP_TO_UNIX + NTP_MIN_UNIX) return NTP_PKT_RANGE;
 	*unix_s = (uint32_t) ((uint64_t) ntp - NTP_TO_UNIX);                // вычитание в 64 битах: в 32 битных меньшее значение заворачивалось в 2036 год
-	return NTP_PKT_OK;
-}
-
-NtpPacket Http_ParseTime(const char *buf, int len, uint32_t *unix_s)
-{
-	uint64_t v = 0;
-	int n = 0;
-	while(n < len && buf[n] != ';') {
-		if(buf[n] < '0' || buf[n] > '9') return NTP_PKT_NOTIME;
-		if(n >= 10) return NTP_PKT_RANGE;                               // больше 10 цифр: 2286 год и дальше
-		v = v * 10 + (uint8_t)(buf[n] - '0');
-		n++;
-	}
-	if(n >= len) return NTP_PKT_SHORT;                                  // «;» не нашли
-	if(n == 0) return NTP_PKT_NOTIME;
-	if(v < NTP_MIN_UNIX || v >= NTP_MAX_UNIX) return NTP_PKT_RANGE;
-	*unix_s = (uint32_t) v;
 	return NTP_PKT_OK;
 }
 

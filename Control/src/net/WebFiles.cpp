@@ -428,7 +428,7 @@ static bool writeHttpTextLine(void *context, const char *line)
 	auto &report = *static_cast<HttpTextReport *>(context);
 	char *out = Socket[report.thread].outBuf;
 	const size_t length = strlen(line);
-	if(report.used + length + 2 > W5200_MAX_LEN) {
+	if(report.used + length + 2 > NET_CHUNK_SIZE) {
 		if(sendBufferRTOS(report.thread, (const uint8_t *)out, report.used) != report.used) return false;
 		report.used = 0;
 	}
@@ -449,7 +449,7 @@ static void sendTextAttachment(uint8_t thread, const char *name,
 	const size_t length = strlen(out);
 	if(sendPacketRTOS(thread, (const uint8_t *)out, length) != length) return;
 	HttpTextReport report{thread, 0};
-	if(writer(out + W5200_MAX_LEN, writeHttpTextLine, &report) && report.used)
+	if(writer(out + NET_CHUNK_SIZE, writeHttpTextLine, &report) && report.used)
 		sendBufferRTOS(thread, (const uint8_t *)out, report.used);
 }
 
@@ -613,9 +613,9 @@ static const TxtKey txt_networkAccess[] = {
 static const TxtKey txt_networkWatchdog[] = {
 	{ "Проверка ping до сервера: ", net_PING_TIME },
 	{ "Адрес пингуемого сервера: ", net_PING_ADR },
-	{ "Контроль связи с чипом Wiznet W5xxx раз 10 сек.: ", net_INIT_W5200 },
+	{ "Контроль связи с чипом Wiznet W5xxx раз 10 сек.: ", net_CHIP_SELF_TEST },
 	{ "Время очистки сокетов Wiznet W5xxx: ", net_RES_SOCKET },
-	{ "Время сброса Wiznet W5xxx: ", net_RES_W5200 }
+	{ "Время сброса Wiznet W5xxx: ", net_CHIP_RESET_PERIOD }
 };
 
 static const TxtKey txt_clock[] = {
@@ -1020,8 +1020,8 @@ bool get_binEEPROM(uint8_t thread)
 	}
 
 	const uint32_t total = I2C_JOURNAL_EEPROM_NEXT;   // размер чипа в байтах
-	for(uint32_t adr = 0; adr < total; adr += W5200_MAX_LEN) {
-		uint16_t n = total - adr > W5200_MAX_LEN ? W5200_MAX_LEN : (uint16_t)(total - adr);
+	for(uint32_t adr = 0; adr < total; adr += NET_CHUNK_SIZE) {
+		uint16_t n = total - adr > NET_CHUNK_SIZE ? NET_CHUNK_SIZE : (uint16_t)(total - adr);
 		if(readEEPROM_I2C(adr, (byte*)Socket[thread].outBuf, n)) {
 			journal.jprintf_time("CFG: ошибка чтения EEPROM по адресу 0x%X\n", (unsigned)adr);
 			return false;
@@ -1158,11 +1158,11 @@ int16_t get_indexNoSD(uint8_t thread)
     n=sizeof(index_noSD);              // сколько надо передать байт
     while (n>0)                        // Пока есть не отправленные данные
       {
-       if(n>=W5200_MAX_LEN)
+       if(n>=NET_CHUNK_SIZE)
            {
-            memcpy(Socket[thread].outBuf,index_noSD+i,W5200_MAX_LEN);
-            if(sendPacketRTOS(thread,(byte*)Socket[thread].outBuf,W5200_MAX_LEN)==0) return 0 ;                      // не последний пакет
-            i=i+W5200_MAX_LEN;n=n-W5200_MAX_LEN;
+            memcpy(Socket[thread].outBuf,index_noSD+i,NET_CHUNK_SIZE);
+            if(sendPacketRTOS(thread,(byte*)Socket[thread].outBuf,NET_CHUNK_SIZE)==0) return 0 ;                      // не последний пакет
+            i=i+NET_CHUNK_SIZE;n=n-NET_CHUNK_SIZE;
            }
        else 
            {

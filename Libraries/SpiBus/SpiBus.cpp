@@ -135,7 +135,7 @@ static void spiDmaTX(const uint8_t *src, uint16_t count)
 	dmac_channel_enable(SPI_DMAC_TX_CH);
 }
 
-// Бывшие spiBegin() и spiInit() драйвера W5500. Сброс SPI0 затрагивает всех, поэтому зовётся под замком (W5100.init()).
+// Бывшие spiBegin() и spiInit() драйвера W5500. Сброс SPI0 затрагивает всех, поэтому зовётся под замком (W5500.init()).
 void spiBusInit()
 {
 	PIO_Configure(g_APinDescription[PIN_SPI_MOSI].pPort, g_APinDescription[PIN_SPI_MOSI].ulPinType,

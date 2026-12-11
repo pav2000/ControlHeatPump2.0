@@ -56,7 +56,6 @@ boolean  Charts_when_comp_on = false;
 #define PUMPS_ON          Pumps(true, DELAY_AFTER_SWITCH_RELAY)               // Включить насосы
 #define PUMPS_OFF         Pumps(false, DELAY_AFTER_SWITCH_RELAY)              // Выключить насосы
 // Макросы по работе с компрессором в зависимости от наличия инвертора
-#define COMPRESSOR_ON   { if(dFC.get_present()) dFC.start_FC(); else dRelay[RCOMP].set_ON(); startCompressor = Uptime_s(); }  // Включить компрессор в зависимости от наличия инвертора
 #define COMPRESSOR_OFF  { if(dFC.get_present()) dFC.stop_FC(); else dRelay[RCOMP].set_OFF(); set_stopCompressor(); } // Выключить компрессор в зависимости от наличия инвертора
 
 // Снимает все запросы с RCOMP. У ПЧ с аналоговым управлением обнуляет ЦАП, а без RCOMP отправляет останов по шине.
@@ -1203,7 +1202,11 @@ void HeatPump::StartResume(boolean start)
 		stopForError();
 		return;
 	}
-	if(start_compressor_now) compressorON(); // Компрессор включить если нет ошибок и надо включаться
+	if(start_compressor_now) {
+		compressorON();
+		if(!is_compressor_on() && !startCancelled())
+			raise_Error(ErrorCatalog::Code::kCOMP_START_BLOCKED, driveDevice, {}, "Команда пуска компрессора не выполнена");
+	}
 	if(startCancelled()) return;
 
 	// ---- 10. Сохранение состояния ----
@@ -1605,9 +1608,10 @@ MODE_HP HeatPump::EvaluateWorkMode()
 }
 
 // Принимает выбранный режим conf, применяет клапаны, насосы и стартовую частоту.
-// Возвращает прежний допуск пуска; сохраняет порядок команд, ожидания и отзыв нагревателей.
+// Возвращает допуск пуска. Отказ установки частоты останавливает ТН и регистрирует аварию.
 boolean HeatPump::configHP(MODE_HP conf)
 {
+	int8_t targetResult = OK;
 	if((conf & ~pCONTINUE) != pHEAT) revokeHeating(); // До насосных/клапанных задержек.
 	if((conf & pBOILER) && boilerHeatBlocked()) return false;
 	if(conf == pOFF) { // ЭТО может быть пауза! Выключить - установить положение как при включении ( перевод 4-х ходового производится после отключения компрессора (см compressorOFF()))
@@ -1623,9 +1627,10 @@ boolean HeatPump::configHP(MODE_HP conf)
             switchBoiler(false);
         } else {
             PUMPS_ON;
-            dFC.set_target(dFC.get_startFreq(), true,
-                           cooling ? dFC.get_minFreqCool() : dFC.get_minFreq(),
-                           cooling ? dFC.get_maxFreqCool() : dFC.get_maxFreq());
+            if(dFC.get_present())
+                targetResult = dFC.set_target(dFC.get_startFreq(), true,
+                                              cooling ? dFC.get_minFreqCool() : dFC.get_minFreq(),
+                                              cooling ? dFC.get_maxFreqCool() : dFC.get_maxFreq());
         }
 #ifdef RBOILER
         if(GETBIT(Prof.Boiler.flags, fTurboBoiler) && dRelay[RBOILER].get_present()) dRelay[RBOILER].set_OFF();
@@ -1637,13 +1642,18 @@ boolean HeatPump::configHP(MODE_HP conf)
 			if(!switchBoiler(true)) return false;                      // перевод может быть отменён новым STOP
 		} else {
 			PUMPS_ON;           // включить насосы
-			if(Status.ret < pBp5) dFC.set_target(dFC.get_startFreqBoiler(),true,dFC.get_minFreqBoiler(),dFC.get_maxFreqBoiler()); // установить стартовую частоту
+			if(dFC.get_present() && Status.ret < pBp5)
+				targetResult = dFC.set_target(dFC.get_startFreqBoiler(), true, dFC.get_minFreqBoiler(), dFC.get_maxFreqBoiler());
 		}
 			if (dRelay[RHEAT].get_present()) dRelay[RHEAT].set_OFF();     // Выключить ТЭН отопления
 	} else if((conf & pDEFROST)) {  // Разморозка
 		// to do...
 	} else { // ?
 		raise_Error(ErrorCatalog::Code::kCONFIG, __FUNCTION__);   // Ошибка!  что то пошло не так
+		return false;
+	}
+	if(targetResult != OK) {
+		if(!activeError.code) raise_Error(ErrorCatalog::Code::kCOMP_START_BLOCKED, driveDevice, {}, "Не установлена стартовая частота");
 		return false;
 	}
 	return true;
@@ -1768,7 +1778,7 @@ bool HeatPump::checkCompressorFlows(bool starting)
 }
 
 // Пускает компрессор в уже выбранном режиме; аргументов нет.
-// Проверяет подготовку и защиты, возвращаемого значения нет; отмена прерывает ожидания.
+// Проверяет подготовку и защиты, при отказе команды регистрирует аварию; отмена прерывает ожидания.
 void HeatPump::compressorON()
 {
 	if(startCancelled() || is_compressor_on() || check_compressor_pause()) return;
@@ -1840,15 +1850,18 @@ void HeatPump::compressorON()
 		if(mayStart) compressorStartInFlight = true;
 		irqRestore(irq);
 		if(!mayStart) return;
-		COMPRESSOR_ON;
+		const int8_t startResult = dFC.get_present() ? dFC.start_FC() : dRelay[RCOMP].set_ON();
 		compressorStartInFlight = false;
 		if(activeError.code || (boilerStart && boilerHeatBlocked())) {
 			stopForError();
 			return;
 		}
-		if(dFC.get_err()) return;
-		if(is_compressor_on())
-			journal.event(Journal::Stamp::Time, "COMP", "ON", "Подана команда пуска компрессора");
+		if(startResult != OK || !is_compressor_on()) {
+			raise_Error(ErrorCatalog::Code::kCOMP_START_BLOCKED, driveDevice, {}, "Команда пуска компрессора не выполнена");
+			return;
+		}
+		startCompressor = Uptime_s();
+		journal.event(Journal::Stamp::Time, "COMP", "ON", "Подана команда пуска компрессора");
 
 	} else { // if (get_errcode()==OK)
 		journal.jprintf(" EEV not set before start compressor!\n");

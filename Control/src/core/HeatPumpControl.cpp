@@ -255,10 +255,6 @@ int8_t HeatPump::runCommand()
 			else journal.jprintf("OMRON: programming rejected, drive is not stopped or unavailable\n");
 #endif
 			break;
-		case pSAVE:                                                      // Сохранить настройки
-			_delay(2000);              				      		 // задержка что бы вывести сообщение в консоль и на веб морду
-			save_all();                                        // сохранить ВСЕ настройки, см. save_all
-			break;
 		case pWAIT:   // Перевод в состяние ожидания  - особенность возможна блокировка задач - используем семафор
 			if(takeUpdateLock())
 			{
@@ -284,7 +280,7 @@ int8_t HeatPump::runCommand()
 			journal.event(Journal::Stamp::Time, "CMD", "REJECTED", "Неизвестная команда %d", (int)command);
 			break;
 		}
-		if(command != pSAVE) command_completed = Uptime_s();
+		command_completed = Uptime_s();
 		if(!takeCommand()) break;   // очередь пуста, command сброшен в pEMPTY
 		_delay(1);
 	}

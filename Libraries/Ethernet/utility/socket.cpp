@@ -7,7 +7,7 @@ static uint16_t local_port;
 // При port == 0 выбирает локальный порт. Возвращает 1 при подтверждении состояния, иначе 0.
 uint8_t socket(SOCKET s, uint8_t protocol, uint16_t port, uint8_t flag)
 {
-  if (!W5100.sockUsable(s)) return 0;
+  if (!W5500.sockUsable(s)) return 0;
   uint8_t expected = 0;
   switch (protocol) {
     case SnMR::TCP: expected = SnSR::INIT; break;
@@ -19,9 +19,9 @@ uint8_t socket(SOCKET s, uint8_t protocol, uint16_t port, uint8_t flag)
   }
   if (!port) port = ++local_port;
   uint8_t status;
-  if (W5100.execCmdSn(s, Sock_CLOSE) && W5100.writeSnIR(s, 0xFF) &&
-      W5100.writeSnMR(s, protocol | flag) && W5100.writeSnPORT(s, port) &&
-      W5100.execCmdSn(s, Sock_OPEN) && W5100.readSnSR(s, status) && status == expected)
+  if (W5500.execCmdSn(s, Sock_CLOSE) && W5500.writeSnIR(s, 0xFF) &&
+      W5500.writeSnMR(s, protocol | flag) && W5500.writeSnPORT(s, port) &&
+      W5500.execCmdSn(s, Sock_OPEN) && W5500.readSnSR(s, status) && status == expected)
     return 1;
   close(s);
   return 0;
@@ -30,22 +30,22 @@ uint8_t socket(SOCKET s, uint8_t protocol, uint16_t port, uint8_t flag)
 // pav2000 Закрывает сокет s и сбрасывает его прерывания.
 void close(SOCKET s)
 {
-  W5100.execCmdSn(s, Sock_CLOSE);
-  W5100.writeSnIR(s, 0xFF);
+  W5500.execCmdSn(s, Sock_CLOSE);
+  W5500.writeSnIR(s, 0xFF);
 }
 
 // pav2000 Переводит TCP-сокет s из INIT в прослушивание. Возвращает 1 при выполнении команды, иначе 0.
 uint8_t listen(SOCKET s)
 {
   uint8_t status;
-  return W5100.readSnSR(s, status) && status == SnSR::INIT && W5100.execCmdSn(s, Sock_LISTEN);
+  return W5500.readSnSR(s, status) && status == SnSR::INIT && W5500.execCmdSn(s, Sock_LISTEN);
 }
 
 // pav2000 Записывает адрес IPv4 addr и порт port назначения для s. Возвращает true при успехе.
 static bool setDestination(SOCKET s, uint8_t *addr, uint16_t port)
 {
   return addr && port && (addr[0] || addr[1] || addr[2] || addr[3]) &&
-         W5100.writeSnDIPR(s, addr) == 4 && W5100.writeSnDPORT(s, port);
+         W5500.writeSnDIPR(s, addr) == 4 && W5500.writeSnDPORT(s, port);
 }
 
 // pav2000 Запускает TCP-подключение сокета s к addr:port. Возвращает 1 при выполнении команды, иначе 0.
@@ -55,8 +55,8 @@ uint8_t connect(SOCKET s, uint8_t *addr, uint16_t port)
   const uint32_t started = millis();
   uint8_t command;
   do {
-    if (!W5100.readSnCR(s, command)) return 0;
-    if (!command) return setDestination(s, addr, port) && W5100.execCmdSn(s, Sock_CONNECT);
+    if (!W5500.readSnCR(s, command)) return 0;
+    if (!command) return setDestination(s, addr, port) && W5500.execCmdSn(s, Sock_CONNECT);
   } while (millis() - started <= W5500_EXEC_CMD_TIMEOUT);
   return 0;
 }
@@ -64,24 +64,24 @@ uint8_t connect(SOCKET s, uint8_t *addr, uint16_t port)
 // pav2000 Подаёт команду завершения TCP-соединения для сокета s.
 void disconnect(SOCKET s)
 {
-  W5100.execCmdSn(s, Sock_DISCON);
+  W5500.execCmdSn(s, Sock_DISCON);
 }
 
 // pav2000 Публикует len подготовленных байтов TX сокета s и запускает отправку.
 // Возвращает true после подтверждения SEND_OK.
 bool sendBuffered(SOCKET s, uint16_t len)
 {
-  if (!W5100.commitTx(s, len)) return false;
-  if (W5100.startSend(s)) {
+  if (!W5500.commitTx(s, len)) return false;
+  if (W5500.startSend(s)) {
     const uint32_t started = millis();
     do {
       uint8_t irq, status;
-      if (!W5100.readSnIR(s, irq) || (irq & SnIR::TIMEOUT)) break;
+      if (!W5500.readSnIR(s, irq) || (irq & SnIR::TIMEOUT)) break;
       if (irq & SnIR::SEND_OK) {
-        if (W5100.writeSnIR(s, SnIR::SEND_OK)) return true;
+        if (W5500.writeSnIR(s, SnIR::SEND_OK)) return true;
         break;
       }
-      if (!W5100.readSnSR(s, status) || status == SnSR::CLOSED) break;
+      if (!W5500.readSnSR(s, status) || status == SnSR::CLOSED) break;
     } while (millis() - started <= W5500_EXEC_CMD_TIMEOUT);
   }
   close(s);
@@ -93,15 +93,15 @@ bool sendBuffered(SOCKET s, uint16_t len)
 uint16_t send(SOCKET s, const uint8_t *buf, uint16_t len)
 {
   if (!len || !buf) return 0;
-  if (len > W5100.SSIZE) len = W5100.SSIZE;
+  if (len > W5500.SSIZE) len = W5500.SSIZE;
   const uint32_t started = millis();
   do {
     uint8_t status;
     uint16_t free;
-    if (!W5100.readSnSR(s, status) || (status != SnSR::ESTABLISHED && status != SnSR::CLOSE_WAIT) ||
-        !W5100.getTXFreeSize(s, free)) return 0;
+    if (!W5500.readSnSR(s, status) || (status != SnSR::ESTABLISHED && status != SnSR::CLOSE_WAIT) ||
+        !W5500.getTXFreeSize(s, free)) return 0;
     if (free >= len)
-      return W5100.bufferTx(s, 0, buf, len) && sendBuffered(s, len) ? len : 0;
+      return W5500.bufferTx(s, 0, buf, len) && sendBuffered(s, len) ? len : 0;
   } while (millis() - started <= W5500_EXEC_CMD_TIMEOUT);
   return 0;
 }
@@ -112,29 +112,29 @@ int16_t recv(SOCKET s, uint8_t *buf, int16_t len)
 {
   if (!len) return 0;
   uint16_t count;
-  if (len < 0 || !buf || !W5100.getRXReceivedSize(s, count)) return SOCKET_RX_ERROR;
+  if (len < 0 || !buf || !W5500.getRXReceivedSize(s, count)) return SOCKET_RX_ERROR;
   if (!count) {
     uint8_t status;
-    if (!W5100.readSnSR(s, status)) return SOCKET_RX_ERROR;
+    if (!W5500.readSnSR(s, status)) return SOCKET_RX_ERROR;
     return status == SnSR::LISTEN || status == SnSR::CLOSED || status == SnSR::CLOSE_WAIT ? 0 : SOCKET_RX_EMPTY;
   }
   if (count > uint16_t(len)) count = len;
-  return W5100.readRx(s, buf, count) ? count : SOCKET_RX_ERROR;
+  return W5500.readRx(s, buf, count) ? count : SOCKET_RX_ERROR;
 }
 
 // pav2000 Копирует следующий байт RX сокета s в buf без извлечения. Возвращает 1 при успехе, иначе 0.
 uint16_t peek(SOCKET s, uint8_t *buf)
 {
   uint16_t count;
-  return buf && W5100.getRXReceivedSize(s, count) && count && W5100.readRx(s, buf, 1, true);
+  return buf && W5500.getRXReceivedSize(s, count) && count && W5500.readRx(s, buf, 1, true);
 }
 
 // pav2000 Извлекает и отбрасывает len байтов из RX сокета s. Возвращает true при успехе.
 bool discardReceive(SOCKET s, uint16_t len)
 {
   uint16_t count, ptr;
-  return !len || (W5100.getRXReceivedSize(s, count) && count >= len &&
-                  W5100.readSnRX_RD(s, ptr) && W5100.consumeRx(s, ptr, len));
+  return !len || (W5500.getRXReceivedSize(s, count) && count >= len &&
+                  W5500.readSnRX_RD(s, ptr) && W5500.consumeRx(s, ptr, len));
 }
 
 // pav2000 Копирует до len байтов из buf в свободную область TX сокета s со смещением offset.
@@ -142,23 +142,23 @@ bool discardReceive(SOCKET s, uint16_t len)
 uint16_t bufferData(SOCKET s, uint16_t offset, const uint8_t *buf, uint16_t len)
 {
   uint16_t free;
-  if (!len || !W5100.getTXFreeSize(s, free) || offset >= free) return 0;
+  if (!len || !W5500.getTXFreeSize(s, free) || offset >= free) return 0;
   if (len > free - offset) len = free - offset;
-  return W5100.bufferTx(s, offset, buf, len) ? len : 0;
+  return W5500.bufferTx(s, offset, buf, len) ? len : 0;
 }
 
 // pav2000 Готовит сокет s к отправке UDP на addr:port. Возвращает 1 при успехе, иначе 0.
 int startUDP(SOCKET s, uint8_t *addr, uint16_t port)
 {
   uint8_t status;
-  return W5100.readSnSR(s, status) && status == SnSR::UDP && setDestination(s, addr, port);
+  return W5500.readSnSR(s, status) && status == SnSR::UDP && setDestination(s, addr, port);
 }
 
 // pav2000 Отправляет len подготовленных байтов из UDP-сокета s. Возвращает 1 при подтверждении, иначе 0.
 int sendUDP(SOCKET s, uint16_t len)
 {
   uint8_t status;
-  return W5100.readSnSR(s, status) && status == SnSR::UDP && sendBuffered(s, len);
+  return W5500.readSnSR(s, status) && status == SnSR::UDP && sendBuffered(s, len);
 }
 
 // pav2000 Отправляет len байтов из buf через сокет s на addr:port. Возвращает len при успехе, иначе 0.
@@ -194,8 +194,8 @@ static bool readDatagramHeader(SOCKET s, uint8_t mode, DatagramHeader &header)
   }
 
   uint16_t available;
-  if (!W5100.getRXReceivedSize(s, available) || available < header.length ||
-      !W5100.readSnRX_RD(s, header.ptr) || !W5100.read_data(s, header.ptr, header.bytes, header.length))
+  if (!W5500.getRXReceivedSize(s, available) || available < header.length ||
+      !W5500.readSnRX_RD(s, header.ptr) || !W5500.read_data(s, header.ptr, header.bytes, header.length))
     return false;
   header.size = (uint16_t(header.bytes[header.length - 2]) << 8) | header.bytes[header.length - 1];
   if (mode == SnMR::MACRAW) {
@@ -211,8 +211,8 @@ int16_t recvUdpHeader(SOCKET s, uint8_t *addr, uint16_t &port)
 {
   uint8_t status;
   DatagramHeader header;
-  if (!addr || !W5100.readSnSR(s, status) || status != SnSR::UDP ||
-      !readDatagramHeader(s, SnMR::UDP, header) || !W5100.consumeRx(s, header.ptr, header.length))
+  if (!addr || !W5500.readSnSR(s, status) || status != SnSR::UDP ||
+      !readDatagramHeader(s, SnMR::UDP, header) || !W5500.consumeRx(s, header.ptr, header.length))
     return SOCKET_RX_ERROR;
   memcpy(addr, header.bytes, 4);
   port = (uint16_t(header.bytes[4]) << 8) | header.bytes[5];
@@ -224,14 +224,14 @@ int16_t recvUdpHeader(SOCKET s, uint8_t *addr, uint16_t &port)
 uint16_t recvfrom(SOCKET s, uint8_t *buf, uint16_t len, uint8_t *addr, uint16_t *port)
 {
   uint8_t mode;
-  if (!buf || !len || !W5100.readSnMR(s, mode)) return 0;
+  if (!buf || !len || !W5500.readSnMR(s, mode)) return 0;
   mode &= 0x07;
   DatagramHeader header;
   if (!readDatagramHeader(s, mode, header)) return 0;
 
   const uint16_t copied = header.size < len ? header.size : len;
-  if (!W5100.read_data(s, header.ptr + header.length, buf, copied) ||
-      !W5100.consumeRx(s, header.ptr, header.length + header.size)) return 0;
+  if (!W5500.read_data(s, header.ptr + header.length, buf, copied) ||
+      !W5500.consumeRx(s, header.ptr, header.length + header.size)) return 0;
   if (addr && mode != SnMR::MACRAW) memcpy(addr, header.bytes, 4);
   if (port && mode == SnMR::UDP) *port = (uint16_t(header.bytes[4]) << 8) | header.bytes[5];
   return copied;

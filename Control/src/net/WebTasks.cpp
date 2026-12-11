@@ -28,10 +28,10 @@
 // Параметр FreeRTOS не используется, задача выполняется постоянно.
 void vWeb0(void *)
 {
-	static unsigned long timeResetW5200 = 0;
+	static unsigned long lastNetChipResetTick = 0;
 	static unsigned long thisTime;
-	static unsigned long resW5200 = 0;
-	static unsigned long iniW5200 = 0;
+	static unsigned long nowTick = 0;
+	static unsigned long lastNetChipSelfTestTick = 0;
 	static unsigned long pingt = 0;
 	static unsigned long narmont=0;
 	static unsigned long mqttt=0;
@@ -56,7 +56,7 @@ void vWeb0(void *)
 		if(xTaskGetTickCount() - thisTime > WEB0_OTHER_JOB_PERIOD)
 		{
 			thisTime = xTaskGetTickCount();                                      // Запомнить тики
-			// 1. Проверка захваченного семафора сети ожидаем  3 времен W5200_TIME_WAIT если мютекса не получаем то сбрасываем мютекс
+			// 1. Проверка захваченного семафора сети ожидаем  3 времен NET_LOCK_WAIT_MS если мютекса не получаем то сбрасываем мютекс
 			// Проверка доступности замков шин.
 			//
 			// Замок шины не отдаётся принудительно при неудачном захвате: его держит другая
@@ -67,7 +67,7 @@ void vWeb0(void *)
 			// Во время заливки морды замок подолгу держит приём файла: проверку пропускаем, а не ждём до 99 с (Н-25),
 			// и сетевую работу ниже (сброс чипа) не начинаем.
 			if(webUploadBusy()) active = false;
-			else if(SemaphoreTake(xWebThreadSemaphore, (3 * W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+			else if(SemaphoreTake(xWebThreadSemaphore, (3 * NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 				journal.jprintf_time("BUSY mutex xWebThread\n");
 				active = false;
 				Diag.num_resMutexSPI++;
@@ -85,23 +85,23 @@ void vWeb0(void *)
 			}
 
 			// 3. Сброс сетевого чипа по времени
-			if((HP.time_resW5200() > 0) && (active))                             // Сброс W5200 если включен и время подошло
+			if((HP.get_netChipResetPeriod() > 0) && (active))                             // Сброс W5500 если включен и время подошло
 			{
 				WEB_STORE_DEBUG_INFO(4);
-				resW5200 = xTaskGetTickCount();
-				if(timeResetW5200 == 0) timeResetW5200 = resW5200;      // Первая итерация не должна быть сразу
-				if(resW5200 - timeResetW5200 > HP.time_resW5200() * 1000UL) {
+				nowTick = xTaskGetTickCount();
+				if(lastNetChipResetTick == 0) lastNetChipResetTick = nowTick;      // Первая итерация не должна быть сразу
+				if(nowTick - lastNetChipResetTick > HP.get_netChipResetPeriod() * 1000UL) {
 					requestNetChipReset(NetworkResetCause::Timer); // Периодическая переинициализация чипа
-					timeResetW5200 = resW5200;                         // Запомить время сброса
+					lastNetChipResetTick = nowTick;                         // Запомить время сброса
 					active = false;
 				}
 			}
 			// 4. Контроль связи с чипом раз в NETCHIP_TEST_S секунд (галочка net.init): регистры чипа против снимка после инициализации, см. netChipSelfTest.
 			// Прежняя проверка читала бит линка PHYCFGR раз в минуту БЕЗ замка шины и не видела чип, у которого линк горит, а IP-стек мёртв.
-			if((HP.get_fInitW5200()) && (thisTime - iniW5200 >= NETCHIP_TEST_S * 1000UL) && (active))
+			if((HP.get_netChipSelfTest()) && (thisTime - lastNetChipSelfTestTick >= NETCHIP_TEST_S * 1000UL) && (active))
 			{
 				WEB_STORE_DEBUG_INFO(5);
-				iniW5200 = thisTime;
+				lastNetChipSelfTestTick = thisTime;
 				if(netChipSelfTest()) active = false;          // чип сброшен - остальные дела этого цикла отложены
 			}
 			// 5.Обновление времени 1 раз в сутки или по запросу (HP.timeNTP==0)

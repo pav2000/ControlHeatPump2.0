@@ -29,7 +29,7 @@
  * методов.
  */
 #include "HeatPump.h"     // HeatPump, HP, Status, устройства и датчики
-#include "../net/Network.h"      // initW5200, pingW5200, check_address
+#include "../net/Network.h"      // initW5500, setW5500PingBlocked, check_address
 #include "Rtos.h"         // _delay, SemaphoreTake/Give
 #include "../log/Statistics.h"   // Stats
 #include "../net/WebShared.h"    // Socket[]
@@ -744,10 +744,23 @@ int8_t check_crc16_eeprom(uint32_t addr, uint16_t size)
 }
 
 // ---- СЧЕТЧИКИ ----
-// запись счетчиков теплового насоса в I2C память
+// Сохраняет текущие моточасы в I2C и обновляет снимок при успехе.
+// Без считанного снимка записывает всё тело перед заголовком; возвращает OK или код ошибки.
 int8_t HeatPump::save_motoHour()
 {
 	motoHour.Header = I2C_COUNT_EEPROM_HEADER;
+	if(motoHour_saved.Header != I2C_COUNT_EEPROM_HEADER) {
+		type_motoHour snapshot = motoHour;
+		const unsigned header = sizeof(snapshot.Header);
+		uint8_t errcode = writeEEPROM_I2C(I2C_COUNT_EEPROM + header, (byte*)&snapshot + header, sizeof(snapshot) - header);
+		if(!errcode) errcode = writeEEPROM_I2C(I2C_COUNT_EEPROM, &snapshot.Header, header);
+		if(errcode) {
+			set_Warning(ErrorCatalog::Code::kMOTO_HOUR, "counters", errcode, "Не удалось записать моточасы");
+			return ErrorNumber(ErrorCatalog::Code::kMOTO_HOUR);
+		}
+		memcpy(&motoHour_saved, &snapshot, sizeof(snapshot));
+		return OK;
+	}
 	uint32_t ptr = 0;
 	do {
 		while(ptr < sizeof(motoHour)) if(((uint8_t*)&motoHour)[ptr] == ((uint8_t*)&motoHour_saved)[ptr]) ptr++; else break;
@@ -792,13 +805,6 @@ MotoHourLoad HeatPump::load_motoHour()
 	if(const auto raw = readEEPROM_I2C(I2C_COUNT_EEPROM + sizeof(loaded.Header), (byte*)&loaded + sizeof(loaded.Header), sizeof(loaded) - sizeof(loaded.Header))) { // прочитать счетчики
 		set_Warning(ErrorCatalog::Code::kMOTO_HOUR, "counters", raw, "Не удалось прочитать моточасы");
 		return MotoHourLoad::ReadFailed;
-	}
-	if(legacy_motohour_needed(Option.ver)) {
-		// Байты из EEPROM разложены по СТАРОЙ схеме, а лежат уже в новой
-		// структуре: копируем их и читаем по старым смещениям.
-		type_motoHour_old old;
-		memcpy(&old, &loaded, sizeof(old));
-		motohour_migrate_from_138(loaded, old);
 	}
 	memcpy(&motoHour, &loaded, sizeof(loaded));
 	memcpy(&motoHour_saved, &loaded, sizeof(loaded));
@@ -865,7 +871,7 @@ void HeatPump::resetSettingHP()
 	Diag.startRAM = 0;                                   // Свободная память при старте FREE Rtos - пытаемся определить свободную память при работе
 	lastEEV = -1;                                   // значение шагов ЭРВ перед выключением  -1 - первое включение
 	num_repeat = 0;                                 // текущее число попыток 0 - т.е еще не было работы
-	Diag.num_resW5200 = 0;                               // текущее число сбросов сетевого чипа
+	Diag.netChipResetCount = 0;                               // текущее число сбросов сетевого чипа
 	Diag.num_resMutexSPI = 0;                            // текущее число сброса митекса SPI
 	Diag.num_resMutexI2C = 0;                            // текущее число сброса митекса I2C
 	Diag.num_semSuspended = 0;                           // попыток взять замок при остановленном планировщике
@@ -903,9 +909,9 @@ void HeatPump::resetSettingHP()
 	Network.port = defaultPort;                     // порт веб сервера по умолчанию
 	memcpy(Network.mac, defaultMAC, 6);             // mac адрес
 	Network.resSocket = 30;                         // Время очистки сокетов
-	Network.resW5200 = 0;                           // Время сброса чипа
+	Network.netChipResetPeriod = 0;                           // Время сброса чипа
 	Diag.countResSocket = 0;                             // Число сбросов сокетов
-	SETBIT1(Network.flags, fInitW5200);           // Контроль связи с чипом раз 10 сек. (самотест регистров W5500)
+	SETBIT1(Network.flags, fNetChipSelfTest);           // Контроль связи с чипом раз 10 сек. (самотест регистров W5500)
 	SETBIT0(Network.flags, fPass);                 // !save! Использование паролей
 	strcpy(Network.passUser, "user");              // !save! Пароль пользователя
 	strcpy(Network.passAdmin, "admin");            // !save! Пароль администратора
@@ -1150,11 +1156,11 @@ static const ApiParam apiNetTab[] = {
 	PN_BIT(net_DHCP, NO(flags), fDHCP, PT_B8, 0, 0, 0, 0),
 	{ net_MAC,     0, 0, 0, 0, 1, PT_CALL, 0, MK_MAC, N_MAC,     0 },
 	{ net_RES_SOCKET, apiLabResSock, 0, 3, 0, 1, PT_CALL, 0, MK_INT, N_RESSOCK, 0 },
-	{ net_RES_W5200,  apiLabResW,    0, 2, 0, 1, PT_CALL, 0, MK_INT, N_RESW,    0 },
+	{ net_CHIP_RESET_PERIOD,  apiLabResW,    0, 2, 0, 1, PT_CALL, 0, MK_INT, N_RESW,    0 },
 	PN_BIT(net_PASS, NO(flags), fPass, PT_B8, 0, 0, 0, 0),
 	PN_STR(net_PASSUSER,  NO(passUser),  PASS_LEN + 1, PF_AR, N_HASHU),
 	PN_STR(net_PASSADMIN, NO(passAdmin), PASS_LEN + 1, PF_AR, N_HASHA),
-	PN_BIT(net_INIT_W5200, NO(flags), fInitW5200, PT_B8, 0, 0, 0, 0),
+	PN_BIT(net_CHIP_SELF_TEST, NO(flags), fNetChipSelfTest, PT_B8, 0, 0, 0, 0),
 	PN_U16(net_PORT, 1, 65534, 1, NO(port), 0),
 	PN_STR(net_PING_ADR, NO(pingAdr), 40, 0, 0),
 	{ net_PING_TIME, apiLabPing, 0, 5, 0, 1, PT_CALL, 0, MK_INT, N_PINGT, 0 },
@@ -1183,7 +1189,7 @@ static int api_get_net(uint8_t hook, uint8_t, ApiOut *o)
 	case N_IP: case N_DNS: case N_GATEWAY: case N_SUBNET: api_put_str(o, IPAddress2String(api_ip_of(hook))); return AE_OK;
 	case N_MAC: api_put_str(o, MAC2String(n->mac)); return AE_OK;
 	case N_RESSOCK: i = -1; for(int k = 0; k < 4; k++) if(apiResSockSec[k] == n->resSocket) i = k; break;
-	case N_RESW:    i = api_index_of(n->resW5200, apiResWSec, 3); break;
+	case N_RESW:    i = api_index_of(n->netChipResetPeriod, apiResWSec, 3); break;
 	case N_PINGT:   i = -1; for(int k = 0; k < 6; k++) if(apiPingSec[k] == n->pingTime) i = k; break;
 	default: return AE_FAIL;
 	}
@@ -1204,7 +1210,7 @@ static int api_set_net(uint8_t hook, uint8_t, const char *val)
 	}
 	case N_MAC: return parseBytes(val, ':', n->mac, 6, 16) ? AE_OK : AE_BAD_VALUE;
 	case N_RESSOCK: n->resSocket = apiResSockSec[i]; return AE_OK;
-	case N_RESW:    n->resW5200 = apiResWSec[i]; return AE_OK;
+	case N_RESW:    n->netChipResetPeriod = apiResWSec[i]; return AE_OK;
 	case N_PINGT:   n->pingTime = apiPingSec[i]; return AE_OK;
 	}
 	return AE_FAIL;
@@ -1215,7 +1221,7 @@ static void api_after_net(uint8_t hook)
 	switch(hook) {
 	case N_HASHU: HP.set_hashUser(); break;
 	case N_HASHA: HP.set_hashAdmin(); break;
-	case N_NOPING: pingW5200(HP.get_NoPing()); break;    // запрет пинга применяется сразу
+	case N_NOPING: setW5500PingBlocked(HP.get_NoPing()); break;    // запрет пинга применяется сразу
 	case N_RTR: netApplyRtr(); break;                    // таймаут повтора пишется в чип сразу, без сброса
 	}
 }
@@ -1303,20 +1309,19 @@ bool legacy_scheduler_has_crc(uint8_t ver)
 	return ver > 144;
 }
 
-// До версии 139 счётчики лежали по другой схеме.
-bool legacy_motohour_needed(uint8_t ver)
-{
-	return ver <= 138;
-}
-
 // Загружает настройки из EEPROM через buffer ёмкостью capacity, затем расписание и профили.
-// Возвращает длину блока настроек либо первую ошибку чтения или миграции.
+// Возвращает длину блока, ноль для пустой области или первую ошибку чтения либо миграции.
 int32_t HeatPump::load_all(uint8_t *buffer, uint16_t capacity)
 {
 	uint8_t probe[NEW_OFS_VER + 1];
 	if(readEEPROM_I2C(I2C_SETTING_EEPROM, probe, sizeof(probe))) {
 		if(i2cBootLog) journal.jprintf("   Format            Stored in I2C: unknown, current write format: %u\n", unsigned(VER_SAVE));
 		return load_fail(ErrorCatalog::Code::kSETTINGS_READ, 0);
+	}
+	const uint16_t length = rec_hdr_tag(probe);
+	if(length == 0 || (length == 0xFFFF && probe[NEW_OFS_VER] == 0xFF)) {
+		if(i2cBootLog) journal.jprintf("   Settings          No data\n");
+		return 0;
 	}
 	const uint8_t version = probe[NEW_OFS_VER];
 	if(i2cBootLog) journal.jprintf("   Format            Stored in I2C: %u, current write format: %u\n",

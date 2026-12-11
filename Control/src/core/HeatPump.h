@@ -134,7 +134,7 @@ struct type_DateTimeHP
 //  Работа с отдельными флагами type_NetworkHP
 #define fDHCP         0                  // флаг Использование DHCP
 #define fPass         1                  // флаг Использование паролей
-#define fInitW5200    2                  // флаг Контроль связи с чипом раз 10 сек. (самотест регистров W5500)
+#define fNetChipSelfTest    2                  // флаг Контроль связи с чипом раз 10 сек. (самотест регистров W5500)
 #define fSockFast     4                  // быстрый сокет 0: раскладка буферов 4,2,2,2,2,2,0,2 КБ и 6 веб-сокетов (NetLayout.h), применяется через net.apply
 #define fNoPing       3                  // флаг Запрет пинга контроллера
 
@@ -148,7 +148,7 @@ struct type_NetworkHP
     SavedIPv4 subnet;                     // !save!подсеть
     byte mac[6];                          // !save! mac адрес
     uint16_t resSocket;                   // !save! Время очистки сокетов секунды
-    uint32_t resW5200;                    // !save! Время сброса чипа     секунды
+    uint32_t netChipResetPeriod;                    // !save! Время сброса чипа     секунды
     char passUser[PASS_LEN+1];            // !save! Пароль пользователя
     char passAdmin[PASS_LEN+1];           // !save! Пароль администратора
     uint16_t port;                        // !save! порт веб сервера
@@ -391,9 +391,9 @@ class HeatPump
     uint32_t socketRes() {return Diag.countResSocket;}      //  Получить число сбросов сокетов
     void add_socketRes() {Diag.countResSocket++;}          //  Добавить 1 к счетчику число сбросов сокетов
     uint32_t time_socketRes() {return Network.resSocket;}  //  Получить период сбросов сокетов
-    uint32_t time_resW5200() {return Network.resW5200;}    //  Получить период сбросов W5200
+    uint32_t get_netChipResetPeriod() {return Network.netChipResetPeriod;}    //  Получить период сбросов W5500
     boolean get_fPass() { return GETBIT(Network.flags,fPass);}   //  Получить флаг необходимости идентификации
-    boolean get_fInitW5200() { return GETBIT(Network.flags,fInitW5200);}  //  Получить флаг Контроля w5200
+    boolean get_netChipSelfTest() { return GETBIT(Network.flags,fNetChipSelfTest);}  //  Получить флаг самотеста W5500
 	inline  char* get_passUser() { return Network.passUser; }
 
   // Параметры ТН

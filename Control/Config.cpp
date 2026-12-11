@@ -32,7 +32,7 @@
  *   defaultMAC      MAC по умолчанию; отдаётся Ethernet.begin как uint8_t*
  *   HistorySetup    состав поминутной истории; лежит во flash, имена спрашиваются у датчиков
  *   SPI_RATE        делитель SPI, общий для W5500, SD и flash; объявлен и в
- *                   Libraries/Ethernet/utility/w5100.h
+ *                   Libraries/Ethernet/utility/w5500.h
  */
 #define CONFIG_DEFINE_OBJECTS
 #include "Constant.h"

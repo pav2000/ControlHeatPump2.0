@@ -129,12 +129,12 @@ void ICMPPing::setPayload(uint8_t * payload)
 void ICMPPing::openSocket()
 {
 
-	W5100.execCmdSn(_socket, Sock_CLOSE);
-    W5100.writeSnIR(_socket, 0xFF);
-    W5100.writeSnMR(_socket, SnMR::IPRAW);
-    W5100.writeSnPROTO(_socket, IPPROTO::ICMP);
-    W5100.writeSnPORT(_socket, 0);
-    W5100.execCmdSn(_socket, Sock_OPEN);
+	W5500.execCmdSn(_socket, Sock_CLOSE);
+    W5500.writeSnIR(_socket, 0xFF);
+    W5500.writeSnMR(_socket, SnMR::IPRAW);
+    W5500.writeSnPROTO(_socket, IPPROTO::ICMP);
+    W5500.writeSnPORT(_socket, 0);
+    W5500.execCmdSn(_socket, Sock_OPEN);
 }
 
 
@@ -165,8 +165,8 @@ void ICMPPing::operator()(const IPAddress& addr, int nRetries, ICMPEchoReply& re
     	ICMPPING_DOYIELD();
     }
    
-    W5100.execCmdSn(_socket, Sock_CLOSE);
-    W5100.writeSnIR(_socket, 0xFF);
+    W5500.execCmdSn(_socket, Sock_CLOSE);
+    W5500.writeSnIR(_socket, 0xFF);
 }
 
 ICMPEchoReply ICMPPing::operator()(const IPAddress& addr, int nRetries)
@@ -186,18 +186,18 @@ Status ICMPPing::sendEchoRequest(const IPAddress& addr, const ICMPEcho& echoReq)
     alignas(uint32_t) uint8_t serialized[sizeof(ICMPEcho)];
     echoReq.serialize(serialized);
 
-    if (W5100.writeSnDIPR(_socket, addri) != 4 || !W5100.writeSnTTL(_socket, 128) ||
-        !W5100.writeSnDPORT(_socket, 0) ||
+    if (W5500.writeSnDIPR(_socket, addri) != 4 || !W5500.writeSnTTL(_socket, 128) ||
+        !W5500.writeSnDPORT(_socket, 0) ||
         bufferData(_socket, 0, serialized, sizeof(serialized)) != sizeof(serialized) ||
-        !W5100.commitTx(_socket, sizeof(serialized)) || !W5100.startSend(_socket))
+        !W5500.commitTx(_socket, sizeof(serialized)) || !W5500.startSend(_socket))
         return SEND_TIMEOUT;
 
     const icmp_time_t started = millis();
     do {
         uint8_t irq;
-        if (!W5100.readSnIR(_socket, irq) || (irq & SnIR::TIMEOUT)) break;
+        if (!W5500.readSnIR(_socket, irq) || (irq & SnIR::TIMEOUT)) break;
         if (irq & SnIR::SEND_OK)
-            return W5100.writeSnIR(_socket, SnIR::SEND_OK) ? SUCCESS : SEND_TIMEOUT;
+            return W5500.writeSnIR(_socket, SnIR::SEND_OK) ? SUCCESS : SEND_TIMEOUT;
         ICMPPING_DOYIELD();
     } while (millis() - started < ping_timeout);
     return SEND_TIMEOUT;
@@ -220,7 +220,7 @@ void ICMPPing::receiveEchoReply(const ICMPEcho& echoReq, const IPAddress& addr, 
         }
         echoReply.addr = source;
         echoReply.data.deserialize(serialized);
-        echoReply.ttl = W5100.readSnTTL(_socket);
+        echoReply.ttl = W5500.readSnTTL(_socket);
 
 		// Since there aren't any ports in ICMP, we need to manually inspect the response
 		// to see if it originated from the request we sent out.
@@ -323,7 +323,7 @@ bool ICMPPing::asyncComplete(ICMPEchoReply& result)
 	}
 
 
-	if (W5100.getRXReceivedSize(_socket))
+	if (W5500.getRXReceivedSize(_socket))
 	{
 		// ooooh, we've got a pending reply
 	    ICMPEcho echoReq(ICMP_ECHOREQ, _id, _curSeq, _payload);

@@ -12,7 +12,7 @@
 
 #include <SPI.h>
 #include <Ethernet.h>
-#include <utility/w5100.h>
+#include <utility/w5500.h>
 
 #define REQ_DATASIZE 64
 #define ICMP_ECHOREPLY 0
@@ -86,7 +86,7 @@ struct ICMPEcho
     /*
     This constructor leaves everything zero. This is used when we receive a
     response, since we nuke whatever is here already when we copy the packet
-    data out of the W5100.
+    data out of the W5500.
     */
     ICMPEcho();
 
@@ -134,7 +134,7 @@ class ICMPPing
 public:
     /*
     Construct an ICMP ping object.
-    @param socket: The socket number in the W5100.
+    @param socket: The socket number in the W5500.
     @param id: The id to put in the ping packets. Can be pretty much any
     arbitrary number.
     */

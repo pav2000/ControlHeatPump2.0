@@ -18,9 +18,9 @@ int EthernetClass::begin(void)
   _dhcp = new DhcpClass();
 
   // Initialise the basic info
-  W5100.init();
-  W5100.setIPAddress(IPAddress(0,0,0,0).raw_address());
-  W5100.getMACAddress(mac_address);
+  W5500.init();
+  W5500.setIPAddress(IPAddress(0,0,0,0).raw_address());
+  W5500.getMACAddress(mac_address);
   
   // Now try to get our config info from a DHCP server
   int ret = _dhcp->beginWithDHCP(mac_address);
@@ -28,9 +28,9 @@ int EthernetClass::begin(void)
   {
     // We've successfully found a DHCP server and got our configuration info, so set things
     // accordingly
-    W5100.setIPAddress(_dhcp->getLocalIp().raw_address());
-    W5100.setGatewayIp(_dhcp->getGatewayIp().raw_address());
-    W5100.setSubnetMask(_dhcp->getSubnetMask().raw_address());
+    W5500.setIPAddress(_dhcp->getLocalIp().raw_address());
+    W5500.setGatewayIp(_dhcp->getGatewayIp().raw_address());
+    W5500.setSubnetMask(_dhcp->getSubnetMask().raw_address());
     _dnsServerAddress = _dhcp->getDnsServerIp();
   }
 
@@ -63,10 +63,10 @@ void EthernetClass::begin(IPAddress local_ip, IPAddress dns_server, IPAddress ga
 
 void EthernetClass::begin(IPAddress local_ip, IPAddress dns_server, IPAddress gateway, IPAddress subnet)
 {
-  W5100.init();
-  W5100.setIPAddress(local_ip.raw_address());
-  W5100.setGatewayIp(gateway.raw_address());
-  W5100.setSubnetMask(subnet.raw_address());
+  W5500.init();
+  W5500.setIPAddress(local_ip.raw_address());
+  W5500.setGatewayIp(gateway.raw_address());
+  W5500.setSubnetMask(subnet.raw_address());
   _dnsServerAddress = dns_server;
 }
 #else
@@ -75,9 +75,9 @@ int EthernetClass::begin(uint8_t *mac_address)
   _dhcp = new DhcpClass();
 
   // Initialise the basic info
-  W5100.init();
-  W5100.setMACAddress(mac_address);
-  W5100.setIPAddress(IPAddress(0,0,0,0).raw_address());
+  W5500.init();
+  W5500.setMACAddress(mac_address);
+  W5500.setIPAddress(IPAddress(0,0,0,0).raw_address());
 
   // Now try to get our config info from a DHCP server
   int ret = _dhcp->beginWithDHCP(mac_address);
@@ -85,9 +85,9 @@ int EthernetClass::begin(uint8_t *mac_address)
   {
     // We've successfully found a DHCP server and got our configuration info, so set things
     // accordingly
-    W5100.setIPAddress(_dhcp->getLocalIp().raw_address());
-    W5100.setGatewayIp(_dhcp->getGatewayIp().raw_address());
-    W5100.setSubnetMask(_dhcp->getSubnetMask().raw_address());
+    W5500.setIPAddress(_dhcp->getLocalIp().raw_address());
+    W5500.setGatewayIp(_dhcp->getGatewayIp().raw_address());
+    W5500.setSubnetMask(_dhcp->getSubnetMask().raw_address());
     _dnsServerAddress = _dhcp->getDnsServerIp();
   }
 
@@ -120,11 +120,11 @@ void EthernetClass::begin(uint8_t *mac_address, IPAddress local_ip, IPAddress dn
 
 void EthernetClass::begin(uint8_t *mac, IPAddress local_ip, IPAddress dns_server, IPAddress gateway, IPAddress subnet)
 {
-  W5100.init();
-  W5100.setMACAddress(mac);
-  W5100.setIPAddress(local_ip.raw_address());
-  W5100.setGatewayIp(gateway.raw_address());
-  W5100.setSubnetMask(subnet.raw_address());
+  W5500.init();
+  W5500.setMACAddress(mac);
+  W5500.setIPAddress(local_ip.raw_address());
+  W5500.setGatewayIp(gateway.raw_address());
+  W5500.setSubnetMask(subnet.raw_address());
   _dnsServerAddress = dns_server;
 }
 
@@ -142,9 +142,9 @@ int EthernetClass::maintain(){
       case DHCP_CHECK_RENEW_OK:
       case DHCP_CHECK_REBIND_OK:
         //we might have got a new IP.
-        W5100.setIPAddress(_dhcp->getLocalIp().raw_address());
-        W5100.setGatewayIp(_dhcp->getGatewayIp().raw_address());
-        W5100.setSubnetMask(_dhcp->getSubnetMask().raw_address());
+        W5500.setIPAddress(_dhcp->getLocalIp().raw_address());
+        W5500.setGatewayIp(_dhcp->getGatewayIp().raw_address());
+        W5500.setSubnetMask(_dhcp->getSubnetMask().raw_address());
         _dnsServerAddress = _dhcp->getDnsServerIp();
         break;
       default:
@@ -158,21 +158,21 @@ int EthernetClass::maintain(){
 IPAddress EthernetClass::localIP()
 {
   IPAddress ret;
-  W5100.getIPAddress(ret.raw_address());
+  W5500.getIPAddress(ret.raw_address());
   return ret;
 }
 
 IPAddress EthernetClass::subnetMask()
 {
   IPAddress ret;
-  W5100.getSubnetMask(ret.raw_address());
+  W5500.getSubnetMask(ret.raw_address());
   return ret;
 }
 
 IPAddress EthernetClass::gatewayIP()
 {
   IPAddress ret;
-  W5100.getGatewayIp(ret.raw_address());
+  W5500.getGatewayIp(ret.raw_address());
   return ret;
 }
 

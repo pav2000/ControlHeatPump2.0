@@ -24,7 +24,7 @@
 #include "../core/HeatPump.h"     // HP и единый аварийный путь raise_Error
 #include "../hw/Hardware.h"     // readEEPROM_I2C / writeEEPROM_I2C, IPAddress2String
 #include "../log/Journal.h"      // journal
-#include "Network.h"      // сеть: initW5200, linkStatusWiznet, zeroIP
+#include "Network.h"      // сеть: initW5500, linkStatusWiznet, zeroIP
 #include "../core/Rtos.h"         // замки шин, Watchdog_AliveHere
 #include "../util/Util.h"         // _crc16, _itoa, my_atof
 #include "WebShared.h"    // Socket[] - MQTT одалживает выходной буфер
@@ -75,7 +75,7 @@ void clientMQTT::initMQTT(uint8_t web_task)
  stateMQTT=pMQTT_OK;
  numErrNARMON=0;                                           // Счетчики ошибок отправки подряд
  mqttFailures = {};
- w5200_MQTT.setSock(W5200_SOCK_SYS);                       // Установить сокет с которым работаем
+ mqttClient.setSock(NET_SYSTEM_SOCKET);                       // Установить сокет с которым работаем
 }
 
 // Обновление IP адресов серверов через dns
@@ -91,7 +91,7 @@ boolean clientMQTT::dnsUpdate()
 	if(dnsUpadateMQTT) //надо обновлятся MQTT
 	{
 		dnsUpadateMQTT = false;   // сбросить флаг
-		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 		check_address(mqttSettintg.mqtt_server, mqttSettintg.mqtt_serverIP); // Получить адрес IP через DNS При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
 		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) SemaphoreGive (xWebThreadSemaphore);
 		ret = false;  // вызов обновления был
@@ -100,7 +100,7 @@ boolean clientMQTT::dnsUpdate()
 	{
      	dnsUpadateNARMON = false;   // сбросить флаг
 		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
-			if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+			if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 		} else Watchdog_AliveHere();
 		check_address(mqttSettintg.narodMon_server, mqttSettintg.narodMon_serverIP);// Получить адрес IP через DNS При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
 		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) SemaphoreGive (xWebThreadSemaphore);
@@ -198,12 +198,12 @@ void clientMQTT::nextStateNARMON()
 MqttResult clientMQTT::sendTopic(boolean link_close, const char *payload)
 {
   IPAddress tempIP;
-  if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS))==pdFALSE) {journal.jprintf((char*)cErrorMutex,__FUNCTION__,MutexWebThreadBusy);return MqttResult::Skipped;} // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+  if(SemaphoreTake(xWebThreadSemaphore,(NET_LOCK_WAIT_MS/portTICK_PERIOD_MS))==pdFALSE) {journal.jprintf((char*)cErrorMutex,__FUNCTION__,MutexWebThreadBusy);return MqttResult::Skipped;} // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
   const TYPE_STATE_MQTT state = stateMQTT;
 
  if (!linkStatusWiznet(false)) {journal.jprintf((char*)"sendTopic:no link.\n");  SemaphoreGive(xWebThreadSemaphore); return MqttResult::Connect;}// Нет связи выходим
 
- if (!w5200_MQTT.connected())   // если нет соединения то возможно требуется реанимация
+ if (!mqttClient.connected())   // если нет соединения то возможно требуется реанимация
   {
      switch (state) // Реанимация варианты
      {
@@ -232,22 +232,22 @@ MqttResult clientMQTT::sendTopic(boolean link_close, const char *payload)
                           _delay(50);
                          break;
      }
- } // if (!w5200_MQTT.connected())
+ } // if (!mqttClient.connected())
 // Попытка соединения - и определение что делаем дальше
          const bool wasDown = state != pMQTT_OK;
          if (connect())                                        // Попытка соединения
           {
-           const bool published = w5200_MQTT.publish(topic, payload ? payload : temp);
-           if(link_close || !published) w5200_MQTT.disconnect();
+           const bool published = mqttClient.publish(topic, payload ? payload : temp);
+           if(link_close || !published) mqttClient.disconnect();
            if(wasDown && published) HP.log_Event("NET", "MQTT", "Соединение восстановлено");
-           if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS);
+           if(DBG_ON(DBG_PHY)) ShowSockRegisters(NET_SYSTEM_SOCKET);
            SemaphoreGive(xWebThreadSemaphore);
            stateMQTT = published ? pMQTT_OK : pMQTT_SOCK;
            return published ? MqttResult::Ok : MqttResult::Publish;
           }
           else                                  // соединение не установлено
           {
-          if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS);
+          if(DBG_ON(DBG_PHY)) ShowSockRegisters(NET_SYSTEM_SOCKET);
           closeSockSys(true);
           SemaphoreGive(xWebThreadSemaphore);
           journal.jprintf(" %s\n",get_stateMQTT());
@@ -265,37 +265,37 @@ MqttResult clientMQTT::sendTopic(boolean link_close, const char *payload)
 // Аргументов нет. Возвращает true, если соединение установлено или уже открыто.
 boolean clientMQTT::connect()
 {
-    if(w5200_MQTT.connected()) return true;
-    w5200_MQTT.setSock(W5200_SOCK_SYS);
-    w5200_MQTT.setServer(mqttSettintg.mqtt_serverIP, mqttSettintg.mqtt_port);
+    if(mqttClient.connected()) return true;
+    mqttClient.setSock(NET_SYSTEM_SOCKET);
+    mqttClient.setServer(mqttSettintg.mqtt_serverIP, mqttSettintg.mqtt_port);
     if(get_TSUse()) {
-        w5200_MQTT.connect(mqttSettintg.mqtt_id);
+        mqttClient.connect(mqttSettintg.mqtt_id);
 #ifdef MQTT_REPEAT
-        if(!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id); }
+        if(!mqttClient.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(NET_SYSTEM_SOCKET); mqttClient.connect(mqttSettintg.mqtt_id); }
 #endif
     } else {
-        w5200_MQTT.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password);
+        mqttClient.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password);
 #ifdef MQTT_REPEAT
-        if(!w5200_MQTT.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(W5200_SOCK_SYS); w5200_MQTT.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password); }
+        if(!mqttClient.connected()) { _delay(20); if(DBG_ON(DBG_PHY)) ShowSockRegisters(NET_SYSTEM_SOCKET); mqttClient.connect(mqttSettintg.mqtt_id, mqttSettintg.mqtt_login, mqttSettintg.mqtt_password); }
 #endif
     }
-    return w5200_MQTT.connected();
+    return mqttClient.connected();
 }
 
 // Попытаться сбросить системный сокет МЮТЕКС уже захвачен!!
-const char* NoClosed={"Problem: W5200_SOCK_SYS sock is not closed, SR=%s\n"};
+const char* NoClosed={"Problem: NET_SYSTEM_SOCKET sock is not closed, SR=%s\n"};
 boolean clientMQTT::closeSockSys(boolean debug)
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий (см. recoverNARMON)
 uint8_t x, sr;
-sr = W5100.readSnSR(W5200_SOCK_SYS);                                                   // Прочитать статус сокета
+sr = W5500.readSnSR(NET_SYSTEM_SOCKET);                                                   // Прочитать статус сокета
 if(sr==SnSR::CLOSED) return true;                                                      // Сокет уже закрыт выходим
-if ((sr==SnSR::ESTABLISHED)||(sr==SnSR::CLOSE_WAIT)) { W5100.execCmdSn(W5200_SOCK_SYS, Sock_DISCON);_delay(20);}// если надо разобрать соединение
+if ((sr==SnSR::ESTABLISHED)||(sr==SnSR::CLOSE_WAIT)) { W5500.execCmdSn(NET_SYSTEM_SOCKET, Sock_DISCON);_delay(20);}// если надо разобрать соединение
 
-W5100.execCmdSn(W5200_SOCK_SYS, Sock_CLOSE);       // закрыть сокет
-W5100.writeSnIR(W5200_SOCK_SYS, 0xFF);             // сбросить прерывания
+W5500.execCmdSn(NET_SYSTEM_SOCKET, Sock_CLOSE);       // закрыть сокет
+W5500.writeSnIR(NET_SYSTEM_SOCKET, 0xFF);             // сбросить прерывания
 _delay(20);
-if((x=W5100.readSnSR(W5200_SOCK_SYS))!=SnSR::CLOSED) { if(debug) journal.jprintf((char*)NoClosed,byteToHex(x)); return false;}   // проверка на закрытие сокета
+if((x=W5500.readSnSR(NET_SYSTEM_SOCKET))!=SnSR::CLOSED) { if(debug) journal.jprintf((char*)NoClosed,byteToHex(x)); return false;}   // проверка на закрытие сокета
 return true;
 }
 

@@ -9,14 +9,13 @@
 
 #include <stdio.h>
 #include <string.h>
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include <SpiBus.h>         // общая шина SPI0 с DMA (Libraries/SpiBus)
 
 #define W5500_REG_READ_TIMEOUT 50
 
-#if defined(W5500_ETHERNET_SHIELD)
 // W5500 controller instance
-W5500Class W5100;
+W5500Class W5500;
 
 void W5500Class::init(void)
 {
@@ -191,4 +190,3 @@ bool W5500Class::startSend(SOCKET s)
 {
   return writeSnIR(s, SnIR::SEND_OK | SnIR::TIMEOUT) && execCmdSn(s, Sock_SEND);
 }
-#endif

@@ -52,7 +52,7 @@
 #endif
 
 // ---- ОПЦИИ КОМПИЛЯЦИИ ПРОЕКТА ----
-#define VERSION			"2.44" // График нагнетания и конденсации при отсутствии PCON
+#define VERSION			"2.45" // График нагнетания и конденсации при отсутствии PCON
 // Версия компактной раскладки, записываемой в I2C и settings.bin.
 #define VER_SAVE 153
 #define MIN_SAVE_VERSION 139 // Первая поддерживаемая эпоха настроек.
@@ -109,13 +109,13 @@ const uint16_t  defaultPort=80;
 #define SETBIT0(b,f)  (b&=~(1<<(f)))                         // установка бита в 0
 
 // ---- SPI ----
-// чип W5200 (точнее любой используемый чип)
-#define W5200_NUM_PING    4                 // Число попыток пинга до определения потери связи
-#define W5200_TIME_PING   1000              // мсек Время между попытками пинга (если не удача)
-#define W5200_MAX_LEN     2048 //=W5100.SSIZE // Максимальная длина буфера, определяется W5200 не более 2048 байт
-#define W5200_NUM_LINK    2                 // Число попыток сброса чипа w5500 и проверки появления связи (кабель воткнут) используется для инициализаци чипа
-#define W5200_TIME_LINK   4000              // Максимальное время ожидания установления связи (поднятие Link) кабель воткнут  используется для инициализаци чипа (мсек)
-#define W5200_TIME_WAIT   3000              // Время ожидания захвата мютекса (переключение потоков) мсек
+// Сетевые параметры W5500
+#define NET_PING_ATTEMPTS    4                 // Число попыток пинга до определения потери связи
+#define NET_PING_INTERVAL_MS   1000              // мсек Время между попытками пинга (если не удача)
+#define NET_CHUNK_SIZE     2048              // Размер порции сетевого обмена и буферов, байт
+#define W5500_NUM_LINK    2                 // Число попыток сброса чипа w5500 и проверки появления связи (кабель воткнут) используется для инициализаци чипа
+#define W5500_TIME_LINK   4000              // Максимальное время ожидания установления связи (поднятие Link) кабель воткнут  используется для инициализаци чипа (мсек)
+#define NET_LOCK_WAIT_MS   3000              // Время ожидания захвата мютекса (переключение потоков) мсек
 // Таблица замеров наблюдателя задач (sys.wdt): Watchdog_StatWeb пишет сколько нужно, размера буфера
 // не спрашивает. WDT_STATWEB_ROW - потолок одной строки, он передаётся в m_snprintf; весь вывод
 // (WDT_TASK_COUNT строк) проверяется до вызова: действие wdt.reset и ключ sys.wdt оставляют под него место.
@@ -140,9 +140,9 @@ const uint16_t  defaultPort=80;
 // Предел ожидания подтверждения отправки пакета сетевым чипом, мсек.
 // Штатно отправка укладывается в единицы миллисекунд; таймаут нужен только
 // чтобы зависший чип не остановил web-сервер навсегда.
-#define W5200_SEND_TIMEOUT    1000
-#define W5200_SEND_STALL      20000   // мсек: столько буфер передачи чипа может не освобождаться (клиент не подтверждает данные), потом передача прерывается и сокет закрывается
-#define W5200_SOCK_SYS    (MAX_SOCK_NUM-1)  // Номер системного сокета который не используется в вебсервере, это последний сокет, НЕ МЕНЯТЬ
+#define NET_SEND_TIMEOUT_MS    1000
+#define NET_SEND_STALL_MS      20000   // мсек: столько буфер передачи чипа может не освобождаться (клиент не подтверждает данные), потом передача прерывается и сокет закрывается
+#define NET_SYSTEM_SOCKET    (MAX_SOCK_NUM-1)  // Номер системного сокета который не используется в вебсервере, это последний сокет, НЕ МЕНЯТЬ
 #define MAIN_WEB_TASK      0                // какой поток вебсервера является основным (поток в котором идет отправка MQTT и уведомлений) обычно 0
 
 // ---- SERIAL ----
@@ -289,7 +289,7 @@ const uint16_t  defaultPort=80;
 // 0х0080 - I2C_SETTING_EEPROM хранение настроек ТН  максимальный размер 0х980 (2432) байт. Сейчас используется 1343 байт
 // 0x0A00 - I2C_PROFILE_EEPROM хранение профилей, максимальный размер 0x1000 (4096) байт. Число профилей 5 шт. Размер профиля сейчас 294 байт (1470)
 // 0x1A00 - I2C_SCHEDULER_EEPROM хранения расписаний, максимум 0x5FE (1534) байт (сейчас 350 байта)
-// 0х1FFE - I2C_JOURNAL_EEPROM хранение журнала размер журнала область должна быть кратна W5200_MAX_LEN
+// 0х1FFE - I2C_JOURNAL_EEPROM хранение журнала размер журнала область должна быть кратна NET_CHUNK_SIZE
 	#define I2C_PROFIL_NUM			5            // Максимальное число сохраняемых профилей
 	// Адреса областей EEPROM при сокращении НЕ двигаются - область
 	// профилей просто используется наполовину; экономится кеш профилей в ОЗУ,
@@ -316,7 +316,7 @@ const uint16_t  defaultPort=80;
 	#define I2C_JOURNAL_EEPROM 		0x1FFE      // Адрес с которого начинается журнал в памяти i2c, вначале лежит признак форматирования журнала. Длина журнала JOURNAL_LEN
 	#define I2C_JOURNAL_START 		(I2C_JOURNAL_EEPROM + 2)      // Адрес с которого начинается ДАННЫЕ журнал в памяти i2c ВНИМАНИЕ - 2 байт лежит признак форматирования журнала
 	// Журнал
-	#define JOURNAL_LEN 			((I2C_JOURNAL_EEPROM_NEXT-I2C_JOURNAL_START)/W5200_MAX_LEN*W5200_MAX_LEN)// Размер журнала - округление на целое число страниц W5200_MAX_LEN
+	#define JOURNAL_LEN 			((I2C_JOURNAL_EEPROM_NEXT-I2C_JOURNAL_START)/NET_CHUNK_SIZE*NET_CHUNK_SIZE)// Размер журнала - округление на целое число страниц NET_CHUNK_SIZE
 	#define I2C_JOURNAL_HEAD   		(0x01)                                                                  // Признак головы журнала
 	#define I2C_JOURNAL_TAIL   		(0x02)                                                                  // Признак хвоста журнала
 	#define I2C_JOURNAL_READY  		(0x55aa)                                                                // Признак создания журнала - если его нет по адресу I2C_JOURNAL_START-2 то надо форматировать журнал (первичная инициализация)
@@ -477,11 +477,6 @@ STRCONST(cZero, "0");
 STRCONST(cInvalid, "invalid");
 STRCONST(cStrEnd, "\n");
 STRCONST(cErrorMutex, "Function %s: %s, mutex is busy\n");   // функция, мютекс
-STRCONST(http_get_str1,  "GET ");
-STRCONST(http_get_str2,  " HTTP/1.0\r\nHost: ");
-STRCONST(http_get_str3,  "\r\nAccept: text/html\r\n\r\n");
-STRCONST(http_key_ok1,  "HTTP/"); // "1.1"
-STRCONST(http_key_ok2,  " 200 OK\r\n");
 #define WEBDELIM	"\x7f" // ALT+127 разделитель строки в вебе
 STRCONST(SendMessageTitle,	"Народный контроллер теплового насоса");
 STRCONST(SendSMSTitle, 		"Control");
@@ -675,11 +670,11 @@ STRCONST(net_SUBNET, "SUBNET");         // Маска подсети
 STRCONST(net_DHCP, "DHCP");             // Флаг использования DHCP
 STRCONST(net_MAC, "MAC");               // МАС адрес чипа
 STRCONST(net_RES_SOCKET, "NSLS");       // Время сброса зависших сокетов
-STRCONST(net_RES_W5200, "NSLR");        // Время регулярного сброса сетевого чипа
+STRCONST(net_CHIP_RESET_PERIOD, "NSLR");        // Время регулярного сброса сетевого чипа
 STRCONST(net_PASS, "PASS");             // Использование паролей (флаг)
 STRCONST(net_PASSUSER, "PASSUSER");     // Пароль пользователя 
 STRCONST(net_PASSADMIN, "PASSADMIN");   // Пароль администратора  
-STRCONST(net_INIT_W5200, "INIT");       // Контроль связи с чипом раз 10 сек.: самотест регистров W5500 (netChipSelfTest)
+STRCONST(net_CHIP_SELF_TEST, "INIT");       // Контроль связи с чипом раз 10 сек.: самотест регистров W5500 (netChipSelfTest)
 STRCONST(net_PORT, "PORT");             // Port веб сервера
 STRCONST(net_PING_ADR, "PING");         // адрес для пинга
 STRCONST(net_PING_TIME, "NSLP");        // время пинга в секундах
@@ -893,8 +888,7 @@ enum TYPE_COMMAND
   pRESET,                        // 4 Сброс контроллера
   pRESTART,                      // 5 Пуск ТН после сброса контроллера (отличается от pREPEAT только задержкой)
   pREPEAT,                       // 6 Повторный пуск ТН (определяется числом попыток повторного пуска)
-  pSAVE,                         // 7 запись настроек ТН
-  pWAIT,                         // 8 перевод в режим ожидания ТН (пустое расписание)
+  pWAIT = 8,                         // 8 перевод в режим ожидания ТН (пустое расписание)
   pRESUME,                       // 9 Восстановление работы из режима ожидания
   pPROG_FC,                      // 10 Первоначальное программирование частотного преобразователя
   pEND14                         // Обязательно должен быть последним, добавляем ПЕРЕД!!!
@@ -907,7 +901,7 @@ inline constexpr bool CommandBlocksHeating(uint8_t command)
     return command == pSTOP || command == pRESET || command == pWAIT || command == pREPEAT;
 }
 
-static const char * const hp_commands_names[] = {"EMPTY", "START", "AUTOSTART", "STOP", "RESET", "RESTART", "REPEAT", "SAVE", "WAIT", "RESUME", "PROG_FC", "UNKNOWN"};
+static const char * const hp_commands_names[] = {"EMPTY", "START", "AUTOSTART", "STOP", "RESET", "RESTART", "REPEAT", "UNKNOWN", "WAIT", "RESUME", "PROG_FC", "UNKNOWN"};
 static_assert(sizeof(hp_commands_names) / sizeof(hp_commands_names[0]) == pEND14 + 1, "имя на каждую команду и UNKNOWN последним");
 
 //  Перечисляемый тип -ТИПЫ уведомлений

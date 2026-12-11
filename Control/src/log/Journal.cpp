@@ -109,22 +109,22 @@ void Journal::Init()
 	// Каждый проход проверяет обе границы заново.
 	for(uint8_t pass = 0; pass < 2; ++pass) {
 		bufferTail = bufferHead = -1;
-		for(uint16_t i = 0; i < JOURNAL_LEN / W5200_MAX_LEN; i++)   // поиск журнала начала и конца, для ускорения читаем по W5200_MAX_LEN байт
+		for(uint16_t i = 0; i < JOURNAL_LEN / NET_CHUNK_SIZE; i++)   // поиск журнала начала и конца, для ускорения читаем по NET_CHUNK_SIZE байт
 		{
 			char *ptr;
 			Watchdog_AliveHere();
 			SerialDbg.print(".");
-			if(readEEPROM_I2C(I2C_JOURNAL_START + i * W5200_MAX_LEN, (byte*) &bufI2C,W5200_MAX_LEN)) {
+			if(readEEPROM_I2C(I2C_JOURNAL_START + i * NET_CHUNK_SIZE, (byte*) &bufI2C,NET_CHUNK_SIZE)) {
 				bufferTail = bufferHead = -1;
 				err = JournalStatus::ReadFailed;
 				HP.set_Warning(ErrorCatalog::Code::kJOURNAL, "journal", static_cast<uint16_t>(err), "Не удалось прочитать I2C-журнал", false, true);
 				return;
 			}
-			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_HEAD, W5200_MAX_LEN)) != NULL) {
-				bufferHead=i*W5200_MAX_LEN+(ptr-bufI2C);
+			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_HEAD, NET_CHUNK_SIZE)) != NULL) {
+				bufferHead=i*NET_CHUNK_SIZE+(ptr-bufI2C);
 			}
-			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_TAIL ,W5200_MAX_LEN)) != NULL) {
-				bufferTail=i*W5200_MAX_LEN+(ptr-bufI2C);
+			if((ptr = (char*) memchr(bufI2C, I2C_JOURNAL_TAIL ,NET_CHUNK_SIZE)) != NULL) {
+				bufferTail=i*NET_CHUNK_SIZE+(ptr-bufI2C);
 			}
 			if((bufferTail >= 0) && (bufferHead >= 0)) break;
 		}
@@ -158,7 +158,7 @@ boolean Journal::checkREADY()
     if (w!=I2C_JOURNAL_READY) return false; else return true;
 }
 
-// Форматирование журнала (инициализация I2C памяти уже проведена), sizeof(buf)=W5200_MAX_LEN
+// Форматирование журнала (инициализация I2C памяти уже проведена), sizeof(buf)=NET_CHUNK_SIZE
 void Journal::Format(void)
 {
 	// L2: писатель (Drain/FlushAll) не должен работать с границами, пока их сбрасывают.
@@ -344,14 +344,14 @@ int32_t Journal::send_Data(uint8_t thread)
 	irqRestore(pm);
 	if(head < 0 || tail < 0) return 0;
 	num = head + 1;                           // Начинаем с начала журнала, num позиция в буфере пропуская символ начала
-	for(uint16_t i = 0; i < (JOURNAL_LEN / W5200_MAX_LEN + 1); i++) // Передаем пакетами по W5200_MAX_LEN байт, может быть два неполных пакета!!
+	for(uint16_t i = 0; i < (JOURNAL_LEN / NET_CHUNK_SIZE + 1); i++) // Передаем пакетами по NET_CHUNK_SIZE байт, может быть два неполных пакета!!
 	{
 		__asm__ volatile ("" ::: "memory");
 		if((num > tail))                                              // Текущая позиция больше хвоста (начало передачи)
 		{
-			if(JOURNAL_LEN - num >= W5200_MAX_LEN) len = W5200_MAX_LEN;	else len = JOURNAL_LEN - num;   // Контроль достижения границы буфера
+			if(JOURNAL_LEN - num >= NET_CHUNK_SIZE) len = NET_CHUNK_SIZE;	else len = JOURNAL_LEN - num;   // Контроль достижения границы буфера
 		} else {                                                        // Текущая позиция меньше хвоста (конец передачи)
-			if(tail - num >= W5200_MAX_LEN) len = W5200_MAX_LEN; else len = tail - num;     // Контроль достижения хвоста журнала
+			if(tail - num >= NET_CHUNK_SIZE) len = NET_CHUNK_SIZE; else len = tail - num;     // Контроль достижения хвоста журнала
 		}
 		// Кусок 2 КБ читается из EEPROM по I2C около 50 мс, весь журнал - около 3 с. Всё это время замок сети держал бы этот поток, и остальные
 		// веб-потоки (и страницы морды) вставали бы за ним (замер: запрос API 3 -> 130 мс, ожидание замка до 1-3 с). Буфер у потока свой, I2C
@@ -360,7 +360,7 @@ int32_t Journal::send_Data(uint8_t thread)
 		SemaphoreGive(xWebThreadSemaphore);
 		taskYIELD();
 		const bool bad = readEEPROM_I2C(I2C_JOURNAL_START + num, (byte*) Socket[thread].outBuf, len);   // чтение из памяти
-		if(SemaphoreTake(xWebThreadSemaphore, W5200_TIME_WAIT) != pdPASS) {
+		if(SemaphoreTake(xWebThreadSemaphore, NET_LOCK_WAIT_MS) != pdPASS) {
 			SETBIT1(Socket[thread].flags, fLOCK_LOST);                                          // web_server по этому флагу не отдаёт чужой замок
 			jprintf("Cant take SEM while sending journal!\n");
 			return 0;

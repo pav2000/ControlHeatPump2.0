@@ -1,7 +1,7 @@
 #ifndef	_SOCKET_H_
 #define	_SOCKET_H_
 
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 
 // Сокет не содержит данных для чтения.
 constexpr int16_t SOCKET_RX_EMPTY = -1;

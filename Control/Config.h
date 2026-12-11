@@ -19,7 +19,7 @@
 #ifndef Config_h
 #define Config_h
 #include "src/log/Charts.h"
-#include <Ethernet.h>              // Нужна для определения SPI_RATE в w5100.h
+#include <Ethernet.h>              // Нужна для определения SPI_RATE в w5500.h
 
 // ---------------------------------------------------------------------------
 // ПРОФИЛЬ ПЛАТЫ
@@ -153,12 +153,9 @@ static_assert(HEAP_LOW_BYTES < HEAP_RECOVER_BYTES, "Invalid free memory threshol
 // ---- Журнал, статистика, графики ----
 //#define CHART_ONLY_COMP_ON        // Копить точки графиков только при работающем компрессоре
 //#define STATS_DO_NOT_SAVE         // Не писать статистику на SD
-//#define STATS_USE_BUFFER_FOR_SAVING  // Сохранять статистику только при заполнении буфера
 //#define STATS_SKIP_COP_WHEN_RELAY_ON RBOILER  // Пропускать логирование COP при включённом реле
 
 // ---- Прочее ----
-//#define HTTP_TIME_REQUEST         // Синхронизация времени по HTTP вместо NTP
-#define HTTP_TIME_REQ "/curr_time.csv"  // HTTP_TIME_REQUEST: файл на сервере времени, формат «<время UTC>;»
 //#define NEXTION_SCR0_DIS_ON_OFF   // Отключить кнопку Вкл/Выкл на главном экране дисплея
 
 
@@ -182,7 +179,7 @@ static_assert(HEAP_LOW_BYTES < HEAP_RECOVER_BYTES, "Invalid free memory threshol
 #ifdef 	NEXTION
 	#define NEXTION_GENERATOR                                             // Показ на nextion кнопки "Работа от генератора" (ограничение мощности потребления)
 #endif  
-extern uint8_t SPI_RATE;	// объявлен также в Libraries/Ethernet/utility/w5100.h
+extern uint8_t SPI_RATE;	// объявлен также в Libraries/Ethernet/utility/w5500.h
 #ifdef CONFIG_DEFINE_OBJECTS
 uint8_t SPI_RATE 	 = 2;	                                              // делитель для SPI шины, (2=42MHz, 3=28MHz, 4=21MHz) единый для ВСЕХ устройств
 #endif
@@ -308,7 +305,7 @@ uint8_t SPI_RATE 	 = 2;	                                              // дел�
  #define CHART_POINT       400            // Максимальное число точек графика //360 - работает, смотрим свободную память!
 
  // ---- СЕТЕВЫЕ НАСТРОЙКИ ----
- #define W5200_THREAD         4              // Число потоков для сетевого чипа w5200 допустимо 1-4 потока, на 4 скорее всего не хватить места в оперативке
+ #define WEB_THREAD_COUNT         4              // Число потоков для сетевого чипа W5500 допустимо 1-4 потока, на 4 скорее всего не хватить места в оперативке
 
  // Хранятся байтами, а НЕ объектами IPAddress. IPAddress наследует Printable
  // с виртуальной функцией, поэтому объект несёт указатель на таблицу методов

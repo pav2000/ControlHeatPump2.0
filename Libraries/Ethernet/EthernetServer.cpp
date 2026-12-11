@@ -1,4 +1,4 @@
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 extern "C" {
 #include "string.h"
@@ -32,7 +32,7 @@ void EthernetServer::begin()
 {
   for (SOCKET sock = 0; sock < MAX_SOCK_NUM; ++sock) {
     uint8_t status;
-    if (W5100.sockUsable(sock) && W5100.readSnSR(sock, status) && status == SnSR::CLOSED &&
+    if (W5500.sockUsable(sock) && W5500.readSnSR(sock, status) && status == SnSR::CLOSED &&
         socket(sock, SnMR::TCP, _port, 0) && listen(sock)) {
       EthernetClass::_server_port[sock] = _port;
       return;
@@ -44,7 +44,7 @@ void EthernetServer::begin()
 void EthernetServer::begin_(int sock)
 {
   uint8_t status;
-  if (!W5100.readSnSR(sock, status) || status != SnSR::CLOSED) return;
+  if (!W5500.readSnSR(sock, status) || status != SnSR::CLOSED) return;
   if (socket(sock, SnMR::TCP, _port, 0) && listen(sock))
     EthernetClass::_server_port[sock] = _port;
   else {
@@ -101,12 +101,12 @@ EthernetClient EthernetServer::available_(int sock)
 {
   if (sock < 0 || sock >= MAX_SOCK_NUM) return EthernetClient();
   uint8_t status;
-  if (!W5100.readSnSR(sock, status)) return EthernetClient();
+  if (!W5500.readSnSR(sock, status)) return EthernetClient();
   if (status == SnSR::CLOSED) begin_(sock);
   if (EthernetClass::_server_port[sock] == _port &&
       (status == SnSR::ESTABLISHED || status == SnSR::CLOSE_WAIT)) {
     uint16_t size;
-    if (W5100.getRXReceivedSize(sock, size)) {
+    if (W5500.getRXReceivedSize(sock, size)) {
       if (size) return EthernetClient(sock);
       if (status == SnSR::CLOSE_WAIT) {
         EthernetClient client(sock);

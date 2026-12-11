@@ -73,7 +73,7 @@ static void sendUnauthorized(uint8_t thread, int8_t sock, bool badPassword)
 {
 	if(DBG_ON(DBG_HTTP)) {
 		uint8_t ip[4];
-		W5100.readSnDIPR(sock, ip);
+		W5500.readSnDIPR(sock, ip);
 		journal.jprintf(badPassword ? "WEB: неверный логин или пароль (%d.%d.%d.%d)\n"
 		                           : "WEB: доступ запрещён (%d.%d.%d.%d)\n",
 		                ip[0], ip[1], ip[2], ip[3]);
@@ -105,8 +105,8 @@ static void webStatSample()
 	const uint32_t now = GetTickCount();
 	if(!SockStat_Due(&webStat.sock, now, WEBSTAT_PERIOD_MS)) return;
 	const uint8_t nWeb = NetLayout_WebCount(netLayoutMode);
-	uint8_t sr[W5200_SOCK_SYS];
-	for(uint8_t i = 0; i < nWeb; i++) sr[i] = W5100.readSnSR(i);
+	uint8_t sr[NET_SYSTEM_SOCKET];
+	for(uint8_t i = 0; i < nWeb; i++) sr[i] = W5500.readSnSR(i);
 	SockStat_Sample(&webStat.sock, sr, nWeb, now);
 }
 
@@ -124,7 +124,7 @@ static bool closeSocketRTOS(uint8_t thread)
 	while(Close_WaitStep(c.status() == SnSR::CLOSED, GetTickCount() - t0, 1000) == CW_WAIT) {
 		xSemaphoreGive(xWebThreadSemaphore);
 		_delay(1);
-		if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+		if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 			SETBIT1(Socket[thread].flags, fLOCK_LOST);
 			journal.jprintf("Socket: %d %s\n", Socket[thread].sock, MutexWebThreadBusy);
 			return false;
@@ -148,10 +148,10 @@ void web_server(uint8_t thread)
 	int8_t sock;
 
 	const uint32_t tLock = micros();
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 		webStat.lockFail++;               // счётчик меняем без замка: ошибка в одну единицу на диагностике не важна
 		return;
-	}          // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+	}          // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 	StatAcc_Add(&webStat.lockWait, micros() - tLock);
 
 	Socket[thread].sock = -1;                      // Сокет свободный
@@ -166,9 +166,9 @@ void web_server(uint8_t thread)
 	{
 
 		{	// исключение повторного захвата сокетов: сокет занят, если какой-то поток (в том числе отпустивший замок на паузе отдачи) работает с ним
-			int8_t owners[W5200_THREAD];
-			for(uint8_t t = 0; t < W5200_THREAD; t++) owners[t] = Socket[t].sock;
-			if(WebSock_Busy(sock, owners, W5200_THREAD)) continue;
+			int8_t owners[WEB_THREAD_COUNT];
+			for(uint8_t t = 0; t < WEB_THREAD_COUNT; t++) owners[t] = Socket[t].sock;
+			if(WebSock_Busy(sock, owners, WEB_THREAD_COUNT)) continue;
 		}
 
 		// Настройка  переменных потока для работы
@@ -193,7 +193,7 @@ void web_server(uint8_t thread)
 					break;
 				}
 				if(len > 0) {
-					if(len > W5200_MAX_LEN) len = W5200_MAX_LEN;
+					if(len > NET_CHUNK_SIZE) len = NET_CHUNK_SIZE;
 					len = Socket[thread].client.read(Socket[thread].inBuf, len);
 					if(len <= 0) {
 						journal.jprintf("WEB:Read error\n");
@@ -203,8 +203,8 @@ void web_server(uint8_t thread)
 					// сбрасывался только inBuf[0], и короткий запрос без пароля оставлял за собой хвост прежнего,
 					// более длинного. Поиск заголовка Authorization в GetRequestedHttpResource шёл дальше конца
 					// новых данных, находил в хвосте пароль администратора из прежнего запроса, и новый запрос
-					// выполнялся с правами админа. Массив на байт длиннее W5200_MAX_LEN, поэтому и для полного
-					// пакета терминатор встаёт за данные (inBuf[W5200_MAX_LEN]), а не поверх последнего байта.
+					// выполнялся с правами админа. Массив на байт длиннее NET_CHUNK_SIZE, поэтому и для полного
+					// пакета терминатор встаёт за данные (inBuf[NET_CHUNK_SIZE]), а не поверх последнего байта.
 					Socket[thread].inBuf[len] = 0;
 					// Ищем в запросе полезную информацию (имя файла или запрос ajax)
 					// пройти авторизацию и разобрать заголовок -  получить имя файла, тип, тип запроса, и признак меню пользователя
@@ -322,7 +322,7 @@ template<class F> static void readMeasure(F &file, uint8_t *buf, uint16_t chunk,
 		const uint32_t t1 = micros();
 		const int n = file.read(buf, chunk);
 		if(!SpiRead_Step(r, buf, n, micros() - t1)) break;
-		if(GetTickCount() - tStart > (3*W5200_TIME_WAIT/portTICK_PERIOD_MS) - 1000) break; // на секунду меньше, чем блок семафора
+		if(GetTickCount() - tStart > (3*NET_LOCK_WAIT_MS/portTICK_PERIOD_MS) - 1000) break; // на секунду меньше, чем блок семафора
 		Watchdog_AliveHere();
 	}
 }
@@ -357,10 +357,10 @@ void spiTestRun(SpiTest *t, uint8_t *buf, uint16_t chunk)
 		if(f.open((char *) INDEX_FILE, O_READ)) { readMeasure(f, buf, chunk, &t->sd); f.close(); }
 	}
 	uint32_t tm = micros();
-	for(uint16_t i = 0; i < 1000; i++) W5100.readSnSR(W5200_SOCK_SYS);             // регистр 1 байт: одна транзакция
+	for(uint16_t i = 0; i < 1000; i++) W5500.readSnSR(NET_SYSTEM_SOCKET);             // регистр 1 байт: одна транзакция
 	t->reg8_ns = micros() - tm;                                                     // мкс на 1000 = нс на одно
 	tm = micros();
-	for(uint16_t i = 0; i < 1000; i++) W5100.readSnTX_FSR(W5200_SOCK_SYS);         // регистр 2 байта: две транзакции
+	for(uint16_t i = 0; i < 1000; i++) W5500.readSnTX_FSR(NET_SYSTEM_SOCKET);         // регистр 2 байта: две транзакции
 	t->reg16_ns = micros() - tm;
 	if(HP.get_fSPIFlash()) {
 		uint8_t b[16];
@@ -677,12 +677,12 @@ x_ok:
 		{
 			Socket[thread].inPtr = (char*) (str_token + 1);
 			return HTTP_API;
-		} else if(strlen(str_token) <= W5200_MAX_LEN - 100)   // Проверка на длину запроса или имени файла
+		} else if(strlen(str_token) <= NET_CHUNK_SIZE - 100)   // Проверка на длину запроса или имени файла
 		{
 			Socket[thread].inPtr = (char*) (str_token + 1);       // Указатель на имя файла
 			if(Socket[thread].inPtr[0] == '&') return HTTP_REQEST;       // Проверка на аякс запрос
 			return HTTP_GET;
-		} // if ((len=strlen(str_token)) <= W5200_MAX_LEN-100)
+		} // if ((len=strlen(str_token)) <= NET_CHUNK_SIZE-100)
 		else return HTTP_invalid;  // слишком длинная строка HTTP_invalid
 	}   //if (strcmp(str_token, "GET") == 0)
 	else if(strcmp(str_token, "POST") == 0) {Socket[thread].inPtr = (char*) (str_token +strlen("POST") + 1);  return HTTP_POST;}    // Запрос POST Socket[thread].inPtr - указывает на начало запроса (начало полезных данных)
@@ -926,7 +926,7 @@ xLenErr:
 			      (uint32_t)(millis() - started) < eraseTimeout) {
 				xSemaphoreGive(xWebThreadSemaphore); // отдать семафор вебморды, что бы обработались другие потоки веб морды
 				vTaskDelay(1000 / portTICK_PERIOD_MS);
-				if(SemaphoreTake(xWebThreadSemaphore, (3 * W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) { // получить семафор веб морды
+				if(SemaphoreTake(xWebThreadSemaphore, (3 * NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) { // получить семафор веб морды
 					SETBIT1(Socket[thread].flags, fLOCK_LOST);
 					journal.jprintf("%s: Socket %d %s\n", (char*) __FUNCTION__, Socket[thread].sock, MutexWebThreadBusy);
 					return pLOAD_ERR;            // состояние не трогаем без замка: брошенную заливку перехватит следующее начало

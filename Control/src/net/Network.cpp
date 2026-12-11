@@ -28,7 +28,7 @@
 
 
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 #include <SpiBus.h>            // счётчики таймаутов DMA общей шины SPI
 #include <ICMPPing.h>
@@ -38,12 +38,11 @@
 // чтобы не зависеть от того, какая копия библиотеки подхватится сборкой.
 #pragma pack()
 // ---------------------------------------------------------------------------
-// Работа с W5200 c поддержкой многопоточности и Free RTOS
+// Работа с W5500 с поддержкой многопоточности и Free RTOS
 // по возможности работаем через сокеты
 // ---------------------------------------------------------------------------
 static uint16_t connectPort[MAX_SOCK_NUM];          // порт клиента на сокете при прошлой проверке: смена порта = новое соединение
 static unsigned long connectTime[MAX_SOCK_NUM];    // время соединения сокета, здесь по всем сокетам (и служебному)
-#define W5200_LINK        0x20                     // МАСКА регистра PHYSTATUS(W5200 PHY status Register) при котором считается что связь есть
 #define W5500_LINK        0x01                     // МАСКА регистра PHYCFGR  (W5500 PHY Configuration Register) [R/W] [0x002E] при котором считается что связь есть
 #define W5500_SPEED       0x02                     // МАСКА регистра PHYCFGR  (W5500 PHY Configuration Register) [R/W] [0x002E] определяется скорость Speed Status
 #define W5500_DUPLEX      0x04                     // МАСКА регистра PHYCFGR  (W5500 PHY Configuration Register) [R/W] [0x002E] определяется дуплекс Duplex Status
@@ -52,23 +51,12 @@ static unsigned long connectTime[MAX_SOCK_NUM];    // время соедине�
 // отдельной единицы трансляции их иначе не позвать - тела не видно.
 
 // ---- Функции для первоначальной настройки сетевого чипа ----
-// Получить номер версии сетевого чипа
-uint8_t W5200VERSIONR()
-{
-	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
-  #if defined(W5100_ETHERNET_SHIELD)
-    return 51;                    // В чипе w5100 нет номера версии по этому делаем условно 51
-  #else
-    return W5100.readVERSIONR();  // Для w5200 и 5500
-  #endif
-}
 // Проверить состояние сетевого чипа без сброса! (бит LINK)
 // show - нужен вывод в консоль или нет, возврат true- связь есть
 boolean linkStatusWiznet(boolean show)
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
-#if defined(W5500_ETHERNET_SHIELD) // Задание имени чипа для вывода сообщений
-	uint8_t st = W5100.readPHYCFGR();
+	uint8_t st = W5500.readPHYCFGR();
 	if(show){
 		if(DBG_ON(DBG_PHY)) {
 			if(st & W5500_SPEED) journal.jprintf(" Speed Status: 100Mpbs\n"); else journal.jprintf(" Speed Status: 10Mpbs\n");
@@ -78,11 +66,6 @@ boolean linkStatusWiznet(boolean show)
 	}
 	if(st & W5500_LINK) return true;
 	else return false;
-#elif defined(W5200_ETHERNET_SHIELD)
-	if (W5100.readPHYSTATUS()&W5200_LINK) return true; else return false;
-#else // w5100
-	return true;
-#endif
 }
 
 // Сброс чипа и проверка на соединение, делается несколько попыток (бит LINK)
@@ -92,7 +75,7 @@ boolean resetWiznet(boolean show)
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
     uint8_t i;
     uint16_t t;
-    for (i = 0; i <  W5200_NUM_LINK; i++)  // делается несколько попыток связи до появления LINK с задержкой
+    for (i = 0; i <  W5500_NUM_LINK; i++)  // делается несколько попыток связи до появления LINK с задержкой
     { 
      Watchdog_AliveHere();
 #ifdef PIN_ETH_RES
@@ -100,8 +83,8 @@ boolean resetWiznet(boolean show)
      _delay(5);
      digitalWriteDirect(PIN_ETH_RES, HIGH);
 #endif
-     W5100.init();                                                                                                 // Программная инициализация чипа (программный сброс и программирование)
-     for (t = 0; t <  W5200_TIME_LINK; t=t+50)                                                                     // Ожидание установления связи но не более W5200_TIME_LINK мсек
+     W5500.init();                                                                                                 // Программная инициализация чипа (программный сброс и программирование)
+     for (t = 0; t <  W5500_TIME_LINK; t=t+50)                                                                     // Ожидание установления связи но не более W5500_TIME_LINK мсек
        {
        _delay(50);                                                                                                 
        if (linkStatusWiznet(false)) { if(show)journal.jprintf(" %s: link OK (time %d mc)\n",(char*)__FUNCTION__, t);return true;}  // link есть, едим дальше
@@ -115,14 +98,14 @@ void netApplyRtr()
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
 	const uint16_t ms = HP.get_netRtr();
-	W5100.writeRTR(Rtr_Reg(ms));
-	W5100.writeRCR(Rtr_Rcr(ms));
+	W5500.writeRTR(Rtr_Reg(ms));
+	W5500.writeRCR(Rtr_Rcr(ms));
 }
 
 uint8_t netLayoutMode = NL_MODE_OLD;   // действующая раскладка буферов сокетов; в аварийном режиме сети (safeNetwork) всегда прежняя
 static bool netLinkLost = false;       // потеря линка уже показана событием, ждём восстановления
-
-// Настраивает чип и сокеты. При переинициализации итог пишет вызывающий.
+// Настраивает W5500 и сокеты; verbose включает диагностику, recovery оставляет отчёт вызывающему.
+// Возвращает true после успешной настройки сети.
 static boolean initNetwork(boolean verbose, bool recovery)
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
@@ -135,7 +118,7 @@ static boolean initNetwork(boolean verbose, bool recovery)
 	pinMode(PIN_ETH_RES, OUTPUT);
 #endif
 	netLayoutMode = (HP.safeNetwork || !HP.get_SockFast()) ? NL_MODE_OLD : NL_MODE_FAST0;
-	W5100.setLayoutMode(netLayoutMode);            // раскладка запоминается, в чип её пишет init() после каждого сброса
+	W5500.setLayoutMode(netLayoutMode);            // раскладка запоминается, в чип её пишет init() после каждого сброса
 	if(verbose) journal.jprintf("Network setup:\n");
 	if(!resetWiznet(false)) {
 		if(!recovery) {
@@ -152,14 +135,8 @@ static boolean initNetwork(boolean verbose, bool recovery)
 #ifdef DEMO
 		journal.jprintf(" DEMO mode!");
 #endif
-#if defined(W5500_ETHERNET_SHIELD)
 		const uint8_t expectedVersion = 0x04;
-#elif defined(W5200_ETHERNET_SHIELD)
-		const uint8_t expectedVersion = 0x03;
-#else
-		const uint8_t expectedVersion = 0x51;
-#endif
-		const uint8_t version = W5200VERSIONR();
+		const uint8_t version = W5500.readVERSIONR();
 		if(version != expectedVersion) {
 			char reason[80];
 			m_snprintf(reason, sizeof(reason), "версия чипа 0x%02X, ожидалась 0x%02X", version, expectedVersion);
@@ -172,7 +149,7 @@ static boolean initNetwork(boolean verbose, bool recovery)
 	}
 
 	//  3. Подготовить структура для потоков
-	for(i = 0; i < W5200_THREAD; i++) {
+	for(i = 0; i < WEB_THREAD_COUNT; i++) {
 		Socket[i].flags = 0x00;
 		Socket[i].sock = -1;
 		memset((char*) Socket[i].inBuf, 0x00, sizeof(Socket[i].inBuf));
@@ -220,7 +197,7 @@ x_TryStaticIP:
 	}
 #endif
 
-	pingW5200(HP.get_NoPing());  // Установка пинга флага разрешения пинга
+	setW5500PingBlocked(HP.get_NoPing());  // Установка пинга флага разрешения пинга
 	netApplyRtr();               // таймаут и число повторов (настройка RTR, по умолчанию 400 мс и 4 повтора)
 
 	if(!EthernetOK) {
@@ -244,17 +221,17 @@ x_TryStaticIP:
 			journal.jprintf("DNS:%s\n", IPAddress2String(dns));
 		}
 	}
-	netChipBaseline(); // Снимок регистров для самотеста после beginWeb и pingW5200.
+	netChipBaseline(); // Снимок регистров для самотеста после beginWeb и setW5500PingBlocked.
 	return true;
 }
 // Первичная инициализация при загрузке. Восстановление идёт через netChipReinit.
-boolean initW5200(boolean verbose)
+boolean initW5500(boolean verbose)
 {
 	return initNetwork(verbose, false);
 }
 
 // ---- DNS ----
-// Используется системный сокет!! W5200_SOCK_SYS
+// Используется системный сокет!! NET_SYSTEM_SOCKET
 // Определить IP адрес через DNS, если на входе не IP адрес.
 // Переменная adr - должна быть расположена в ОЗУ!
 // При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
@@ -281,7 +258,7 @@ uint8_t check_address(char *adr, IPAddress &ip)
 	} // Удачно выходим
 	// 2. Это буквы, нужен dns
 	dns.begin(Ethernet.dnsServerIP());    // только запоминаем dnsServerIP ничего больше не делаем с сокетом
-	ret = dns.getHostByName(adr, tempIP, W5200_SOCK_SYS); // adr должен быть в ОЗУ!
+	ret = dns.getHostByName(adr, tempIP, NET_SYSTEM_SOCKET); // adr должен быть в ОЗУ!
 	if(ret == 1) { // Адрес получен
 		if(xTaskGetSchedulerState() != taskSCHEDULER_RUNNING)
 			journal.jprintf(" Resolved %s using %s as %d.%d.%d.%d\n", adr, dns.get_protocol() ? "TCP" : "UDP", tempIP[0], tempIP[1], tempIP[2], tempIP[3]);
@@ -294,21 +271,20 @@ uint8_t check_address(char *adr, IPAddress &ip)
 		return 0;
 	}
 }
-// ---- Вывести состояние регистров сокета ----
+// Читает регистры сокета s контроллера W5500.
+// Дописывает значения в журнал, результата не возвращает.
 void ShowSockRegisters(uint8_t s)
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
  journal.jprintf("#%d", s); // номер сокета
- journal.jprintf(" MR:%02x",W5100.readSnMR(s)); 
- journal.jprintf(" CR:%02x",W5100.readSnCR(s)); 
- journal.jprintf(" IR:%02x",W5100.readSnIR(s)); 
- journal.jprintf(" SR:%02x",W5100.readSnSR(s)); 
- journal.jprintf(" PORT:%04x",W5100.readSnPORT(s)); 
- journal.jprintf(" DPORT:%04x",W5100.readSnDPORT(s));  
- #if defined(W5500_ETHERNET_SHIELD)  
- journal.jprintf(" TOS:%02x",W5100.readSnTOS(s));
- journal.jprintf(" TTL:%02x",W5100.readSnTTL(s));
- #endif
+ journal.jprintf(" MR:%02x",W5500.readSnMR(s));
+ journal.jprintf(" CR:%02x",W5500.readSnCR(s));
+ journal.jprintf(" IR:%02x",W5500.readSnIR(s));
+ journal.jprintf(" SR:%02x",W5500.readSnSR(s));
+ journal.jprintf(" PORT:%04x",W5500.readSnPORT(s));
+ journal.jprintf(" DPORT:%04x",W5500.readSnDPORT(s));
+ journal.jprintf(" TOS:%02x",W5500.readSnTOS(s));
+ journal.jprintf(" TTL:%02x",W5500.readSnTTL(s));
  journal.jprintf(" "); 
  
 }
@@ -326,11 +302,11 @@ void socketInfoApi(ApiOut *o)
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
 	api_putc(o, '[');
 	for(int i = 0; i < MAX_SOCK_NUM; i++) {
-		uint8_t s = W5100.readSnSR(i), dmac[6], dip[4], k;
+		uint8_t s = W5500.readSnSR(i), dmac[6], dip[4], k;
 		const char *name = "unknow state"; uint8_t hint = 0;
 		for(k = 0; k < sizeof(sockStates) / sizeof(sockStates[0]); k++) if(sockStates[k].code == s) { name = sockStates[k].name; hint = sockStates[k].hint; break; }
-		W5100.readSnDHAR(i, dmac);
-		W5100.readSnDIPR(i, dip);
+		W5500.readSnDHAR(i, dmac);
+		W5500.readSnDIPR(i, dip);
 		if(i) api_putc(o, ',');
 		api_put(o, "{\"n\":"); api_put_int(o, i);
 		api_put(o, ",\"c\":"); api_put_str(o, byteToHex(s));
@@ -338,7 +314,7 @@ void socketInfoApi(ApiOut *o)
 		api_put(o, ",\"h\":"); api_put_int(o, hint);
 		api_put(o, ",\"m\":"); api_put_str(o, MAC2String(dmac));
 		api_put(o, ",\"ip\":\""); for(k = 0; k < 4; k++) { api_put_int(o, dip[k]); if(k < 3) api_putc(o, '.'); }
-		api_put(o, "\",\"p\":"); api_put_int(o, W5100.readSnDPORT(i));
+		api_put(o, "\",\"p\":"); api_put_int(o, W5500.readSnDPORT(i));
 		api_putc(o, '}');
 	}
 	api_putc(o, ']');
@@ -347,7 +323,7 @@ void socketInfoApi(ApiOut *o)
 // ---- Сторож сетевого чипа W5500 ----
 // Чип дважды замолкал (ping и ARP не отвечали) при живом PHY: светодиоды линка мигали, а проверка «бит LINK раз в минуту» ничего не
 // видела. Теперь раз в NETCHIP_TEST_S секунд читаются регистры чипа и сверяются со снимком, снятым сразу после успешной инициализации
-// (initW5200). Расхождение - сброс и инициализация заново. Решения - чистые функции, проверяются на хосте (tests/test_errorcodes.cpp).
+// (initW5500). Расхождение - сброс и инициализация заново. Решения - чистые функции, проверяются на хосте (tests/test_errorcodes.cpp).
 struct NetChipRegs {
 	uint8_t version;      // VERSIONR: у W5500 всегда 4; 0x00/0xFF - чип не отвечает или шина мусорит
 	uint8_t mode;         // MR
@@ -423,9 +399,8 @@ static NETCHIP_ACTION NetChip_Decide(NetChipWatch *w, NETCHIP_FAULT fault, uint3
 }
 
 // Чип W5500 дважды замолкал при живом PHY. Проверка «бит LINK раз в минуту» этого не видела. Теперь раз в NETCHIP_TEST_S секунд
-// читаются регистры (версия, режим, MAC, IP, шлюз, маска, PHY) и сверяются со снимком, снятым в конце initW5200. Решение - NetChip_Decide
+// читаются регистры (версия, режим, MAC, IP, шлюз, маска, PHY) и сверяются со снимком, снятым в конце initW5500. Решение - NetChip_Decide
 // (проверяется на хосте). Чтение идёт ПОД замком сети: прежняя проверка читала PHYCFGR без замка и могла вклиниться в чужую транзакцию.
-#if defined(W5500_ETHERNET_SHIELD)
 static NetChipRegs   netBase;                       // снимок после последней успешной инициализации
 static bool          netBaseOk = false;
 static NetChipWatch  netWatch = { 0, 0, false, false, 0, 0 };
@@ -438,16 +413,16 @@ static const char * const netFaultName[] = { "ok", "version", "mode", "mac", "ip
 static void netChipRead(NetChipRegs *r)
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
-	r->version = W5100.readVERSIONR();
-	r->mode = W5100.readMR();
-	r->phy = W5100.readPHYCFGR();
-	W5100.getMACAddress(r->mac);
-	W5100.getIPAddress(r->ip);
-	W5100.getGatewayIp(r->gw);
-	W5100.getSubnetMask(r->mask);
+	r->version = W5500.readVERSIONR();
+	r->mode = W5500.readMR();
+	r->phy = W5500.readPHYCFGR();
+	W5500.getMACAddress(r->mac);
+	W5500.getIPAddress(r->ip);
+	W5500.getGatewayIp(r->gw);
+	W5500.getSubnetMask(r->mask);
 }
 
-// SEM-BORROW: xWebThreadSemaphore - вызывается из initW5200 и pingW5200, замок держит вызывающий
+// SEM-BORROW: xWebThreadSemaphore - вызывается из initW5500 и setW5500PingBlocked, замок держит вызывающий
 void netChipBaseline()
 {
 	// SEM-BORROW: xWebThreadSemaphore - обращение к чипу под замком сети, который держит вызывающий
@@ -466,7 +441,7 @@ static void netChipDump(const char *tag, const NetChipRegs &r)
 // Сброс по решению сторожа. Вызывается из vWeb0 БЕЗ замка: netChipReinit берёт его сама.
 static void netChipRecover(NETCHIP_FAULT f, NETCHIP_ACTION a)
 {
-	Diag.num_resW5200++;
+	Diag.netChipResetCount++;
 	netChipReinit(false, netFaultName[f]);
 	if(a == NCA_RECOVER_NOTIFY) {
 		HP.set_Warning(ErrorCatalog::Code::kNET, "W5500", f, nullptr, true);
@@ -535,11 +510,6 @@ void netChipPingFailed()
 	const NETCHIP_ACTION a = NetChip_Decide(&netWatch, NCF_PING, xTaskGetTickCount() / 1000);
 	if(a != NCA_NONE) netChipRecover(NCF_PING, a);
 }
-#else   // не W5500: регистров для сверки нет, остаются прежние проверки
-void netChipBaseline() {}
-bool netChipSelfTest() { return false; }
-void netChipPingFailed() { requestNetChipReset(NetworkResetCause::Ping); }
-#endif
 
 // Web0 объединяет ожидающие запросы. Для применения настроек отсчёт
 // начинается после отправки ответа. Остальные причины не сокращают эту паузу.
@@ -583,7 +553,7 @@ bool serviceNetChipReset()
 // Переинициализация из сетевого самотеста берёт замок сама.
 boolean netChipReinit(boolean verbose, const char *reason)
 {
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 		journal.event(Journal::Stamp::Time, "NET", "RECOVERY", "%s: сетевой замок занят (%s)", nameWiznet, reason);
 		return false;
 	}
@@ -598,7 +568,7 @@ boolean netChipReinitLocked(boolean verbose, const char *reason)
 	// Операции, которые отпускали замок, не должны продолжить работу с новым сокетом.
 	networkGeneration++;
 	const boolean ok = initNetwork(verbose, true);
-	for(uint8_t i = 0; i < W5200_THREAD; i++) SETBIT1(Socket[i].flags, fABORT_SOCK);
+	for(uint8_t i = 0; i < WEB_THREAD_COUNT; i++) SETBIT1(Socket[i].flags, fABORT_SOCK);
 	journal.event(Journal::Stamp::Time, "NET", "RECOVERY", "%s: %s (%s)", nameWiznet,
 	              ok ? "переинициализирован" : "переинициализация не удалась", reason);
 	return ok;
@@ -609,39 +579,39 @@ boolean netChipReinitLocked(boolean verbose, const char *reason)
 void checkSockStatus()
 {
   unsigned long thisTime = xTaskGetTickCount();
-  if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS))==pdFALSE) {journal.jprintf((char*)cErrorMutex,__FUNCTION__,MutexWebThreadBusy);return;} // Захват мютекса потока или ОЖИДАНИНЕ W5200_TIME_WAIT
-  int8_t owners[W5200_THREAD];
-  for (uint8_t t = 0; t < W5200_THREAD; t++) owners[t] = Socket[t].sock;   // сокеты, которые сейчас в работе у потоков, НЕ сбрасываются
+  if(SemaphoreTake(xWebThreadSemaphore,(NET_LOCK_WAIT_MS/portTICK_PERIOD_MS))==pdFALSE) {journal.jprintf((char*)cErrorMutex,__FUNCTION__,MutexWebThreadBusy);return;} // Захват мютекса потока или ОЖИДАНИНЕ NET_LOCK_WAIT_MS
+  int8_t owners[WEB_THREAD_COUNT];
+  for (uint8_t t = 0; t < WEB_THREAD_COUNT; t++) owners[t] = Socket[t].sock;   // сокеты, которые сейчас в работе у потоков, НЕ сбрасываются
   for (uint8_t i = 0; i < MAX_SOCK_NUM; i++) {        // По всем сокетам!!
-    const bool inUse = WebSock_Busy(i, owners, W5200_THREAD);
+    const bool inUse = WebSock_Busy(i, owners, WEB_THREAD_COUNT);
     bool candidate = false;                                                // "кандидат" на зависший: соединение установлено или клиент уже закрыл свою сторону
     if(!inUse) {
-      uint8_t s = W5100.readSnSR(i);                                       // Прочитать статус сокета
+      uint8_t s = W5500.readSnSR(i);                                       // Прочитать статус сокета
       candidate = (s == SnSR::ESTABLISHED) || (s == SnSR::CLOSE_WAIT);
     }
     // connectTime - начало НЕПРЕРЫВНОГО простоя кандидата без хозяина (SockJanitor_Step, Util). Прежде оно обновлялось только у сокетов вне
     // кандидатов и вне занятых, а занятые пропускались: сокет под нагрузкой (87-94 % времени в ESTABLISHED) копил возраст, и свежее
     // соединение, ждущее обслуживания, закрывалось как зависшее - клиент получал обрыв (1 событие "Socket frozen" = 1 оборванное соединение).
-    if(SockJanitor_Step(&connectTime[i], &connectPort[i], candidate ? W5100.readSnDPORT(i) : connectPort[i], candidate, inUse, thisTime, HP.time_socketRes()*1000UL)) {
+    if(SockJanitor_Step(&connectTime[i], &connectPort[i], candidate ? W5500.readSnDPORT(i) : connectPort[i], candidate, inUse, thisTime, HP.time_socketRes()*1000UL)) {
       {   // что именно застряло: состояние, непринятые байты, клиент. Остаточные случаи под нагрузкой надо разбирать по этой строке
-        uint8_t dip[4]; W5100.readSnDIPR(i, dip);
+        uint8_t dip[4]; W5500.readSnDIPR(i, dip);
         char tb[NOW_TIME_LEN];
-        journal.jprintf("%s : Socket frozen: %d (state %02X, rx %d, %d.%d.%d.%d:%d)\n", NowTimeToStr(tb), i, W5100.readSnSR(i), (int) W5100.getRXReceivedSize(i), dip[0], dip[1], dip[2], dip[3], (int) W5100.readSnDPORT(i));
+        journal.jprintf("%s : Socket frozen: %d (state %02X, rx %d, %d.%d.%d.%d:%d)\n", NowTimeToStr(tb), i, W5500.readSnSR(i), (int) W5500.getRXReceivedSize(i), dip[0], dip[1], dip[2], dip[3], (int) W5500.readSnDPORT(i));
       }
-      W5100.execCmdSn(i, Sock_CLOSE);
-      W5100.writeSnIR(i, 0xFF);
+      W5500.execCmdSn(i, Sock_CLOSE);
+      W5500.writeSnIR(i, 0xFF);
       HP.add_socketRes();                                                  // добавить счетчик
     }
   } // for
   SemaphoreGive(xWebThreadSemaphore);                                      // Отдать мютекс
 }
-// Отправляет из buf до len байтов в сокет потока thread, максимум W5200_MAX_LEN.
+// Отправляет из buf до len байтов в сокет потока thread, максимум NET_CHUNK_SIZE.
 // Возвращает подтверждённое число байтов либо 0 при отказе.
 // SEM-HOLD: xWebThreadSemaphore — возвращает заимствованный замок или отмечает его потерю.
 uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 {
 	if(!len || GETBIT(Socket[thread].flags, fLOCK_LOST)) return 0;
-	const uint16_t count = len > W5200_MAX_LEN ? W5200_MAX_LEN : len;
+	const uint16_t count = len > NET_CHUNK_SIZE ? NET_CHUNK_SIZE : len;
 	const uint32_t tSpace = micros();
 	uint32_t tProgress = GetTickCount();
 	uint16_t lastFree = 0;
@@ -654,7 +624,7 @@ uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 			xSemaphoreGive(xWebThreadSemaphore);
 			taskYIELD();
 		} else delay(1);
-		if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+		if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 			SETBIT1(Socket[thread].flags, fLOCK_LOST);
 			journal.jprintf("Socket: %d %s\n", Socket[thread].sock, MutexWebThreadBusy);
 			return 0;
@@ -664,14 +634,14 @@ uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 		const SOCKET sock = Socket[thread].sock;
 		uint8_t status;
 		uint16_t free;
-		if(!W5100.readSnSR(sock, status) || (status != SnSR::ESTABLISHED && status != SnSR::CLOSE_WAIT) ||
-		   !W5100.getTXFreeSize(sock, free)) return 0;
+		if(!W5500.readSnSR(sock, status) || (status != SnSR::ESTABLISHED && status != SnSR::CLOSE_WAIT) ||
+		   !W5500.getTXFreeSize(sock, free)) return 0;
 		if(free >= count) break;
 
-		switch(Send_StallStep(free, &lastFree, GetTickCount(), &tProgress, W5200_SEND_STALL)) {
+		switch(Send_StallStep(free, &lastFree, GetTickCount(), &tProgress, NET_SEND_STALL_MS)) {
 		case SW_PROGRESS: Watchdog_AliveHere(); break;
 		case SW_STALLED:
-			journal.jprintf("WEB: client stalled %d s, sock %d - closing\n", (int)(W5200_SEND_STALL / 1000), (int)sock);
+			journal.jprintf("WEB: client stalled %d s, sock %d - closing\n", (int)(NET_SEND_STALL_MS / 1000), (int)sock);
 			close(sock);
 			return 0;
 		default: break;
@@ -680,7 +650,7 @@ uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 
 	const SOCKET sock = Socket[thread].sock;
 	StatAcc_Add(&webStat.spaceWait, micros() - tSpace);
-	if(!W5100.bufferTx(sock, 0, buf, count) || !W5100.commitTx(sock, count) || !W5100.startSend(sock)) {
+	if(!W5500.bufferTx(sock, 0, buf, count) || !W5500.commitTx(sock, count) || !W5500.startSend(sock)) {
 		close(sock);
 		return 0;
 	}
@@ -689,18 +659,18 @@ uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 	const uint32_t tmSend = GetTickCount();
 	for(;;) {
 		uint8_t irq, status;
-		if(!W5100.readSnIR(sock, irq) || (irq & SnIR::TIMEOUT)) break;
+		if(!W5500.readSnIR(sock, irq) || (irq & SnIR::TIMEOUT)) break;
 		if(irq & SnIR::SEND_OK) {
-			if(!W5100.writeSnIR(sock, SnIR::SEND_OK)) break;
+			if(!W5500.writeSnIR(sock, SnIR::SEND_OK)) break;
 			StatAcc_Add(&webStat.sendOk, micros() - tSendUs);
 			webStat.sockBytes[sock & 7] += count;
 			Watchdog_AliveHere();
 			return count;
 		}
-		if(!W5100.readSnSR(sock, status) || status == SnSR::CLOSED) break;
-		if(GetTickCount() - tmSend > W5200_SEND_TIMEOUT) {
+		if(!W5500.readSnSR(sock, status) || status == SnSR::CLOSED) break;
+		if(GetTickCount() - tmSend > NET_SEND_TIMEOUT_MS) {
 			journal.jprintf("WEB: send timeout %d ms, sock %d - closing\n",
-			                (int)W5200_SEND_TIMEOUT, (int)sock);
+			                (int)NET_SEND_TIMEOUT_MS, (int)sock);
 			break;
 		}
 	}
@@ -715,7 +685,7 @@ uint16_t sendBufferRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 	uint16_t sent = 0;
 	while(sent < len) {
 		const uint16_t remaining = len - sent;
-		const uint16_t count = remaining > W5200_MAX_LEN ? W5200_MAX_LEN : remaining;
+		const uint16_t count = remaining > NET_CHUNK_SIZE ? NET_CHUNK_SIZE : remaining;
 		if(sendPacketRTOS(thread, buf + sent, count) != count) return 0;
 		sent += count;
 	}
@@ -723,14 +693,14 @@ uint16_t sendBufferRTOS(uint8_t thread, const uint8_t *buf, uint16_t len)
 }
 
 // Послать один пакет строки (обычно константы во флеш МК)
-// Послать данные TCP (максимальный размер данных W5200_MAX_LEN, больше - ничего не посылается), при ожидании освобождения буфера отдает управление Free RTOS
+// Послать данные TCP (максимальный размер данных NET_CHUNK_SIZE, больше - ничего не посылается), при ожидании освобождения буфера отдает управление Free RTOS
 // возвращает число посланых байт (0-ничего не послано)
 // Строка уходит прямо из места, где лежит: шина SPI (SpiBus) отправляет константы во флеш МК опросом, DMAC их не читает.
 // Прежде её копировали в Socket[thread].outBuf ради DMA - это стоило strcpy на каждый заголовок и затирало буфер потока.
 uint16_t sendConstRTOS(uint8_t thread, const char * buf)
 {
 	const size_t len = strlen(buf);
-	if(len > W5200_MAX_LEN) return 0;   // В один пакет не влезает выходим
+	if(len > NET_CHUNK_SIZE) return 0;   // В один пакет не влезает выходим
 	return sendPacketRTOS(thread, (const byte*) buf, len);
 }
 
@@ -756,18 +726,18 @@ void beginWeb(uint16_t port)
 }
 
 // Пингование сервера
-ICMPPing ping(W5200_SOCK_SYS, (uint16_t)random(0, 255));
+ICMPPing ping(NET_SYSTEM_SOCKET, (uint16_t)random(0, 255));
 // Проверяет настроенный адрес пинга, аргументов нет.
 // Возвращает результат проверки и передаёт неудачу наблюдателю сети.
 boolean pingServer()
 {
 	IPAddress ip;
-	if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS))==pdFALSE)  {return false;}  // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+	if(SemaphoreTake(xWebThreadSemaphore,(NET_LOCK_WAIT_MS/portTICK_PERIOD_MS))==pdFALSE)  {return false;}  // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 	if(!check_address(HP.get_pingAdr(), ip)) {journal.jprintf("Wrong ping server\n"); SemaphoreGive(xWebThreadSemaphore); return false;}  // адрес не верен, или DNS не работает - ничего не делаем
  	// Адрес правильный
-	ping.setTimeout(W5200_TIME_PING);                   // время между попытками пинга мсек
+	ping.setTimeout(NET_PING_INTERVAL_MS);                   // время между попытками пинга мсек
 	Watchdog_AliveHere();                                   // Сбросить вачдог
-	ICMPEchoReply echoReply = ping(ip,W5200_NUM_PING);  // адрес и число попыток
+	ICMPEchoReply echoReply = ping(ip,NET_PING_ATTEMPTS);  // адрес и число попыток
 	SemaphoreGive(xWebThreadSemaphore);                 // отдать семафор
 	if(echoReply.status == SUCCESS) {
 		if(DBG_ON(DBG_PHY)) journal.jprintf_time("Ping[%d]: %d мс, потеряно %d\n",
@@ -786,14 +756,14 @@ boolean pingServer()
 	return false;
 }
 
-// Установка флага пингования контроллера w5200 или w5500 на w5100 не проверялся
-// true - пинг запрещен
-// false - пинг разрешен
-#define MR_BIT_PB 4     // НОМЕР бита (SETBIT1/SETBIT0 берут номер): бит 4 регистра MR = маска 0x10, Ping Block Mode. Если ‘1’, чип не отвечает на ping
-void pingW5200(boolean f)
+#define MR_BIT_PB 4     // Бит блокировки ответов на пинг в регистре MR.
+
+// При f=true запрещает ответы на пинг W5500, при f=false разрешает.
+// Обновляет снимок регистра для самотеста; результата не возвращает.
+void setW5500PingBlocked(boolean f)
 {
-	// SEM-BORROW: xWebThreadSemaphore - зовётся из initW5200 и из обработчика записи настройки (веб-поток), замок сети у вызывающего
-	uint8_t x = W5100.readMR();
+	// SEM-BORROW: xWebThreadSemaphore - зовётся из initW5500 и из обработчика записи настройки (веб-поток), замок сети у вызывающего
+	uint8_t x = W5500.readMR();
 	if(f) {
 		SETBIT1(x, MR_BIT_PB);
 		if(DBG_ON(DBG_PHY)) journal.jprintf(" Enable Ping block\n");
@@ -801,10 +771,8 @@ void pingW5200(boolean f)
 		SETBIT0(x, MR_BIT_PB);
 		if(DBG_ON(DBG_PHY)) journal.jprintf(" Disable Ping block\n");
 	}
-	W5100.writeMR(x);
-#if defined(W5500_ETHERNET_SHIELD)
-	if(netBaseOk) netBase.mode = W5100.readMR();       // режим изменён законно: снимок для самотеста обновляется
-#endif
+	W5500.writeMR(x);
+	if(netBaseOk) netBase.mode = W5500.readMR();       // режим изменён законно: снимок для самотеста обновляется
 }
 
 // ---------------------------------------------------------------------------

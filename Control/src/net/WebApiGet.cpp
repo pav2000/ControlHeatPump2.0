@@ -29,7 +29,7 @@
  */
 #include "../core/HeatPump.h"     // HeatPump, HP, устройства и датчики
 #include "WebShared.h"    // Socket[], Watchdog_StatWeb, get_Counts
-#include "Network.h"      // initW5200, sendBufferRTOS, socketInfo, nameWiznet
+#include "Network.h"      // initW5500, sendBufferRTOS, socketInfo, nameWiznet
 #include "../core/Rtos.h"         // Watchdog_AliveHere при чтении настроек Omron
 #include "../core/Protections.h"
 #include "../log/Statistics.h"   // Stats, имена файлов статистики
@@ -82,7 +82,7 @@ static void sysInfoText(char *strReturn)
 
 	startSupcStatusReg |= SUPC->SUPC_SR;                                  // Копим изменения
 	m_snprintf(strReturn += strlen(strReturn), 256, "Регистры контроллера питания (SUPC) SAM3X8E [SUPC_SMMR SUPC_MR SUPC_SR]|0x%08X %08X %08X", (unsigned int)(SUPC->SUPC_SMMR), (unsigned int)(SUPC->SUPC_MR), (unsigned int)(startSupcStatusReg));  // Регистры состояния контроллера питания
-	if((startSupcStatusReg|SUPC_SR_SMS)==SUPC_SR_SMS_PRESENT) strcat(strReturn," bad VDDIN!");
+	if((startSupcStatusReg & SUPC_SR_SMS)==SUPC_SR_SMS_PRESENT) strcat(strReturn," bad VDDIN!");
 	strcat(strReturn,";");
 
 	// Вывод строки статуса
@@ -102,7 +102,7 @@ static void sysInfoText(char *strReturn)
 	strcat(strReturn,"<b> Счетчики ошибок</b>|;");
 	strcat(strReturn,"Счетчик текущего числа повторных попыток пуска ТН|");
 	if(HP.get_State()==pWORK_HP) { _itoa(HP.num_repeat,strReturn);strcat(strReturn,";");} else strcat(strReturn,"0;");
-	strcat(strReturn,"Счетчик \"Потеря связи с "); strcat(strReturn,nameWiznet);strcat(strReturn,"\", повторная инициализация  <sup>3</sup>|");_itoa(Diag.num_resW5200,strReturn);strcat(strReturn,";");
+	strcat(strReturn,"Счетчик \"Потеря связи с "); strcat(strReturn,nameWiznet);strcat(strReturn,"\", повторная инициализация  <sup>3</sup>|");_itoa(Diag.netChipResetCount,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Счетчик числа сбросов мютекса захвата шины SPI|");_itoa(Diag.num_resMutexSPI,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Счетчик числа сбросов мютекса захвата шины I2C|");_itoa(Diag.num_resMutexI2C,strReturn);strcat(strReturn,";");
 	strcat(strReturn,"Попыток взять замок при остановленном планировщике (должно быть 0)|");_itoa(Diag.num_semSuspended,strReturn);strcat(strReturn,";");
@@ -188,12 +188,12 @@ static void wc_CONST(char *strReturn)
 		m_snprintf(strReturn + strlen(strReturn), 128, "SD_FAT_VERSION|Версия библиотеки SdFat|%s;", SD_FAT_VERSION);
 		m_snprintf(strReturn + strlen(strReturn), 128, "USE_SD_CRC|SD - Использовать проверку CRC|%c;", USE_SD_CRC ? '0'+USE_SD_CRC : USE_SD_CRC_FOR_WRITE ? 'W' : '-');
 
-		// W5200
-		strcat(strReturn,"W5200_THREAD|Число потоков для сетевого чипа (web сервера) "); strcat(strReturn,nameWiznet);strcat(strReturn,"|");_itoa(W5200_THREAD,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"W5200_TIME_WAIT|Время ожидания захвата мютекса, для управления потоками (мсек)|");_itoa( W5200_TIME_WAIT,strReturn);strcat(strReturn,";");
+		// Сетевые параметры, имена строк sys.const сохранены для совместимости.
+		strcat(strReturn,"W5200_THREAD|Число потоков для сетевого чипа (web сервера) "); strcat(strReturn,nameWiznet);strcat(strReturn,"|");_itoa(WEB_THREAD_COUNT,strReturn);strcat(strReturn,";");
+		strcat(strReturn,"W5200_TIME_WAIT|Время ожидания захвата мютекса, для управления потоками (мсек)|");_itoa( NET_LOCK_WAIT_MS,strReturn);strcat(strReturn,";");
 		strcat(strReturn,"STACK_vWebX|Размер стека для задачи одного web потока "); strcat(strReturn,nameWiznet);strcat(strReturn," (х4 байта)|");_itoa(STACK_vWebX,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"W5200_NUM_PING|Число попыток пинга до определения потери связи |");_itoa(W5200_NUM_PING,strReturn);strcat(strReturn,";");
-		strcat(strReturn,"W5200_MAX_LEN|Размер аппаратного буфера  сетевого чипа "); strcat(strReturn,nameWiznet);strcat(strReturn," (байт)|");_itoa(W5200_MAX_LEN,strReturn);strcat(strReturn,";");
+		strcat(strReturn,"W5200_NUM_PING|Число попыток пинга до определения потери связи |");_itoa(NET_PING_ATTEMPTS,strReturn);strcat(strReturn,";");
+		strcat(strReturn,"W5200_MAX_LEN|Размер аппаратного буфера  сетевого чипа "); strcat(strReturn,nameWiznet);strcat(strReturn," (байт)|");_itoa(NET_CHUNK_SIZE,strReturn);strcat(strReturn,";");
 		// FreeRTOS
 		strcat(strReturn,"configTICK_RATE_HZ|Квант времени системы FreeRTOS (мкс)|");_itoa(configTICK_RATE_HZ,strReturn);strcat(strReturn,";");
 
@@ -337,7 +337,7 @@ static void sip_set(char *strReturn, char *x, int8_t sock)       // x - соде
 
 	// ошибок нет, данные можно использовать
 	byte adr[4];
-	W5100.readSnDIPR(sock, adr);
+	W5500.readSnDIPR(sock, adr);
 	HP.sIP[a - 1].set_DataIP(a, b, c, d, l_i32, BytesToIPAddress(adr));
 	strcat(strReturn, "OK" WEBDELIM);
 }
@@ -409,7 +409,7 @@ uint8_t sensorIpRequest(uint8_t thread, int8_t sock)
 		if(!p || !p[1]) break;
 		p++;
 	}
-	urldecode(buf, buf, W5200_MAX_LEN);
+	urldecode(buf, buf, NET_CHUNK_SIZE);
 	char *outBuf = Socket[thread].outBuf, *sv, *str, *x, *y;
 	strcat(outBuf, WEBDELIM);                              // начало ответа
 	for(str = strtok_r(buf, "&", &sv); str != NULL; str = strtok_r(NULL, "&", &sv)) {
@@ -1714,8 +1714,8 @@ static uint8_t api_reply_small(uint8_t thread, const char *status, const char *b
 	strcat(ob, body);
 	return sendBufferRTOS(thread, (byte*) ob, strlen(ob)) != 0;
 }
-
-// Версия протокола, прошивки и состава сборки: по ней морда понимает, что показывать.
+// Записывает в o версии и возможности сборки для клиента из контекста c.
+// Результат возвращается через буфер ответа.
 static void api_ver(const ApiCtx *c, ApiOut *o)
 {
 	api_put(o, "{\"proto\":" ); api_put_int(o, API_PROTO);
@@ -1749,11 +1749,7 @@ static void api_ver(const ApiCtx *c, ApiOut *o)
 #else
 		",\"eev_units\":\"steps\""
 #endif
-#ifdef HTTP_TIME_REQUEST
-		",\"time_proto\":\"TCP\""
-#else
 		",\"time_proto\":\"NTP\""
-#endif
 #ifdef USE_ELECTROMETER_SDM
 		",\"sdm\":1"
 #else
@@ -1775,7 +1771,7 @@ uint8_t api_dispatch(uint8_t thread)
 {
 	char *ob = Socket[thread].outBuf;
 	const char *path = Socket[thread].inPtr + 4;     // после "api/"
-	if(strlen(Socket[thread].inPtr) > W5200_MAX_LEN - 100)
+	if(strlen(Socket[thread].inPtr) > NET_CHUNK_SIZE - 100)
 		return api_reply_small(thread, "414 URI Too Long", "{\"e\":\"too_big\"}");
 	const char *q = path;
 	while(*q && *q != '?' && *q != '&') q++;

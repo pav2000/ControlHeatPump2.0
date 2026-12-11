@@ -74,7 +74,7 @@ struct type_mqtt                             // настройки MQTT клие
 } __attribute__((packed));
 
 // Клиент PubSubClient создаётся в Control.ino, состояние печатает Telemetry.cpp.
-extern PubSubClient w5200_MQTT;
+extern PubSubClient mqttClient;
 char *get_stateMQTT();
 
 // Отправители телеметрии. Определены в Telemetry.cpp, вызываются из Control.ino.
@@ -153,8 +153,8 @@ class clientMQTT                              // Класс клиент MQTT
     void    clearTestNARMON(){testNARMON=false;}                                 // Снять заказ
     void clearBuf() {root[0]=0x00;topic[0]=0x00;temp[0]=0x00;};                  // очистка рабочих буферов перед отправкой
     // Рабочие буфера для отправки MQTT
-    // Для экономии места используется выходной буфер MAIN_WEB_TASK потока веб сервера Socket[MAIN_WEB_TASK].outBuf[3*W5200_MAX_LEN] (в этом потоке ДОЛЖЕН проводится запуск MQTT и буфер гарантированно не используется другими задачами)
-    // Размер выходного буфера char outBuf[3*W5200_MAX_LEN] - 6 кБ - хватит на все. Распределение памяти в выходном буфере:
+    // Для экономии места используется выходной буфер MAIN_WEB_TASK потока веб сервера Socket[MAIN_WEB_TASK].outBuf[3*NET_CHUNK_SIZE] (в этом потоке ДОЛЖЕН проводится запуск MQTT и буфер гарантированно не используется другими задачами)
+    // Размер выходного буфера char outBuf[3*NET_CHUNK_SIZE] - 6 кБ - хватит на все. Распределение памяти в выходном буфере:
     //  смещение 0 -                        root[LEN_ROOT]  - корень топика, длина до LEN_ROOT
     //  смещение 100 (LEN_ROOT) -           topic[LEN_TOPIC] - сам топик, длина до  LEN_TOPIC
     //  смещение 300 (LEN_ROOT+LEN_TOPIC) - temp[16] - временный буфер для получения строки флоат

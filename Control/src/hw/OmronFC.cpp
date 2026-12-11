@@ -299,7 +299,7 @@ int8_t  devOmronMX2::set_target(int16_t x,boolean show, int16_t _min, int16_t _m
     } // установка частоты OK  - вывод сообщения если надо
      else { journal.jprintf("%s: Wrong frequency %.2f\n",name,x/100.0); return WARNING_VALUE; } 
   #else   // Боевой вариант
-  if ((!get_present())||(GETBIT(flags,fErrFC))) return err;    // выходим если нет инвертора или он заблокирован по ошибке
+  if(!get_present() || GETBIT(flags, fErrFC)) return ErrorNumber(ErrorCatalog::Code::kFC_BLOCK);
   if(GETBIT(HP.Option.flags, fBackupPower)) x = fc_gen_clip(x, _data.maxFreqGen, _min);
   if ((x>=_min)&&(x<=_max))                     // Проверка диапазона разрешенных частот
    {
@@ -532,17 +532,20 @@ int8_t devOmronMX2::emergency_stop()
 }
 #endif
 
-// Пускает Omron с текущей уставкой, возвращает код результата.
+// Пускает Omron с ранее установленной уставкой выбранного режима, возвращает код результата.
 // В аналоговом профиле выставляет код ЦАП перед включением RCOMP.
 int8_t devOmronMX2::start_FC()
 {
-if (((testMode==NORMAL)||(testMode==HARD_TEST))&&(((FC<_data.minFreq)||(FC>_data.maxFreq)))) {journal.jprintf(" %s: Wrong frequency, ignore start\n",name);  return err;} // проверка частоты не в режиме теста
+if((testMode == NORMAL || testMode == HARD_TEST) && FC <= 0) {
+    journal.jprintf(" %s: Wrong frequency, ignore start\n", name);
+    return err = ErrorNumber(ErrorCatalog::Code::kCOMP_START_BLOCKED);
+}
 err=OK;
  #ifndef FC_ANALOG_CONTROL                                    // Не аналоговое управление
     ModbusResult exchange{};
       #ifdef DEMO
              #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
-                 HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
+                 if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
              #endif // FC_USE_RCOMP   
             if (err==OK) {SETBIT1(flags,fOnOff);startCompressor=Uptime_s(); journal.jprintf(" %s ON\n",name);}
             else {state=ERR_LINK_FC; SETBIT1(flags,fErrFC); HP.raise_ModbusError(exchange, "OMRON");}               // генерация ошибки
@@ -560,7 +563,7 @@ err=OK;
             if ((testMode==NORMAL)||(testMode==HARD_TEST))  //   Режим работа и хард тест, все включаем,
             {  
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
-                HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
+                if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
             #else                 // подать команду ход/стоп через Modbus
                 err= write_0x05_bit(MX2_START, true, &exchange);   // Команда Ход
             #endif    
@@ -571,20 +574,25 @@ err=OK;
   #else  //  FC_ANALOG_CONTROL
        #ifdef DEMO
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
-                 HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
+                 if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
             #endif // FC_USE_RCOMP   
             dac = fcDacCode(FC, FC_BASE_FREQ, _data.level0, _data.level100);
             SETBIT1(flags,fOnOff);startCompressor=Uptime_s(); journal.jprintf(" %s ON\n",name);
         #else // DEMO
              // Боевая часть
-            if (((testMode==NORMAL)||(testMode==HARD_TEST))&&(((!get_present())||(GETBIT(flags,fErrFC))))) return err;   // выходим если нет инвертора или он заблокирован по ошибке
+            if((testMode == NORMAL || testMode == HARD_TEST) && (!get_present() || GETBIT(flags, fErrFC)))
+                 return err = ErrorNumber(ErrorCatalog::Code::kFC_BLOCK);
             err=OK;
             if ((testMode==NORMAL)||(testMode==HARD_TEST))  //   Режим работа и хард тест, все включаем,
             {  
             #ifdef FC_USE_RCOMP   // Использовать отдельный провод для команды ход/стоп
                 dac = fcDacCode(FC, FC_BASE_FREQ, _data.level0, _data.level100);
                 analogWrite(pin, dac);
-                HP.dRelay[RCOMP].set_ON();                // ПЛОХО через глобальную переменную
+                if((err = HP.dRelay[RCOMP].set_ON()) != OK) {
+                    dac = 0;
+                    analogWrite(pin, dac);
+                    return err;
+                }
             #else               
                 state=ERR_LINK_FC; err=ErrorNumber(ErrorCatalog::Code::kFC_CONFIG); SETBIT1(flags,fErrFC); HP.raise_Error(ErrorCatalog::Code::kFC_CONFIG, "OMRON");
             #endif    
@@ -772,7 +780,7 @@ boolean devOmronMX2::set_paramFC(char *var, float x)
 {
 	const int8_t stored = settingFC(var, nullptr, x);
 	if(stored >= 0) return stored != 0;
-    if(strcmp(var,fc_ON_OFF)==0)                { if (x==0) stop_FC();else start_FC();return true;  } else 
+    if(strcmp(var,fc_ON_OFF)==0)                { return (x == 0 ? stop_FC() : start_FC()) == OK; } else
     if(strcmp(var,fc_FC)==0)                    { int16_t t = rd(x, 100); if((t>=_data.minFreqUser)&&(t<=_data.maxFreqUser)){set_target(t,true, _data.minFreqUser, _data.maxFreqUser); return true; }else return false; } else
 
     // Замок Modbus здесь не отдаётся: его никто не брал. Прежний веб брал его перед set_paramFC, нынешний

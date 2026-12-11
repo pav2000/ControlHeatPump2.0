@@ -430,19 +430,18 @@ x_I2C_init_std_message:
 	journal.jprintf("4. Load data from I2C memory . . .\n");
 	i2cBootLog = true;
 	const auto counters = HP.load_motoHour();
+	bool countersOk = counters != MotoHourLoad::ReadFailed;
 	if(counters == MotoHourLoad::Empty) {
 		journal.jprintf("   Runtime counters  No data\n");
-		const int8_t saved = HP.save_motoHour();
-		journal.jprintf(saved == OK ? "   Result            Default settings in use.\n" :
-		                              "   Result            Partial load.\n");
-	} else {
-		if(counters == MotoHourLoad::ReadFailed) journal.jprintf("   Runtime counters  ERROR, I2C read failed\n");
-		const int32_t result = HP.load_all((uint8_t *)Socket[0].outBuf, sizeof(Socket[0].outBuf));
-		if(result < 0 || counters != MotoHourLoad::Loaded) journal.jprintf("   Result            Partial load.\n");
-		else if(HP.Option.ver < VER_SAVE)
-			journal.jprintf("   Result            All sections loaded. The next save will upgrade the format to %u.\n", unsigned(VER_SAVE));
-		else journal.jprintf("   Result            All sections loaded.\n");
-	}
+		countersOk = HP.save_motoHour() == OK;
+	} else if(!countersOk) journal.jprintf("   Runtime counters  ERROR, I2C read failed\n");
+
+	const int32_t result = HP.load_all((uint8_t *)Socket[0].outBuf, sizeof(Socket[0].outBuf));
+	if(result < 0 || !countersOk) journal.jprintf("   Result            Partial load.\n");
+	else if(result == 0) journal.jprintf("   Result            Default settings in use.\n");
+	else if(HP.Option.ver < VER_SAVE)
+		journal.jprintf("   Result            All sections loaded. The next save will upgrade the format to %u.\n", unsigned(VER_SAVE));
+	else journal.jprintf("   Result            All sections loaded.\n");
 	i2cBootLog = false;
 	// обновить хеш для пользователей
 	HP.set_hashUser();
@@ -488,8 +487,8 @@ static void setupNetwork()
 {
 	// 10. Сетевые настройки
 	journal.jprintf("8. Setting Network . . .\n");
-	if(initW5200(true)) {   // Инициализация сети с выводом инфы в консоль
-		W5100.getMACAddress((uint8_t *)Socket[0].outBuf);   // SEM-OK: setup, планировщик ещё не запущен
+	if(initW5500(true)) {   // Инициализация сети с выводом инфы в консоль
+		W5500.getMACAddress((uint8_t *)Socket[0].outBuf);   // SEM-OK: setup, планировщик ещё не запущен
 		journal.jprintf(" MAC: %s\n", MAC2String((uint8_t *)Socket[0].outBuf));
 	}
 	digitalWriteDirect(PIN_BEEP,LOW);          // Выключить пищалку
@@ -590,17 +589,17 @@ static void setupTasks()
 	if ( xTaskCreate(vWeb0,"Web0", STACK_vWeb0,NULL,1,&Tasks.xHandleUpdateWeb0)==errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY) HP.raise_Error(ErrorCatalog::Code::kRTOS, nameFREERTOS);
 	Diag.mRTOS=Diag.mRTOS+64+4*(STACK_vWeb0);
 	Watchdog_Register(WDT_Web0, 120000, &Tasks.xHandleUpdateWeb0);  // почта, DHCP, MQTT
-#if W5200_THREAD >= 2 // - потока
+#if WEB_THREAD_COUNT >= 2 // - потока
 	if ( xTaskCreate(vWebWorker,"Web1", STACK_vWebX,reinterpret_cast<void *>(uintptr_t(1)),1,&Tasks.xHandleUpdateWeb1)==errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY) HP.raise_Error(ErrorCatalog::Code::kRTOS, nameFREERTOS);
 	Diag.mRTOS=Diag.mRTOS+64+4*STACK_vWebX;
 	Watchdog_Register(WDT_Web1, 60000, &Tasks.xHandleUpdateWeb1);  // отдача файлов с SD
 #endif
-#if W5200_THREAD >= 3 // - потока
+#if WEB_THREAD_COUNT >= 3 // - потока
 	if ( xTaskCreate(vWebWorker,"Web2", STACK_vWebX,reinterpret_cast<void *>(uintptr_t(2)),1,&Tasks.xHandleUpdateWeb2)==errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY) HP.raise_Error(ErrorCatalog::Code::kRTOS, nameFREERTOS);
 	Diag.mRTOS=Diag.mRTOS+64+4*STACK_vWebX;
 	Watchdog_Register(WDT_Web2, 60000, &Tasks.xHandleUpdateWeb2);
 #endif
-#if W5200_THREAD >= 4 // - потока
+#if WEB_THREAD_COUNT >= 4 // - потока
 	if ( xTaskCreate(vWebWorker,"Web3", STACK_vWebX,reinterpret_cast<void *>(uintptr_t(3)),1,&Tasks.xHandleUpdateWeb3)==errCOULD_NOT_ALLOCATE_REQUIRED_MEMORY) HP.raise_Error(ErrorCatalog::Code::kRTOS, nameFREERTOS);
 	Diag.mRTOS=Diag.mRTOS+64+4*STACK_vWebX;
 	Watchdog_Register(WDT_Web3, 60000, &Tasks.xHandleUpdateWeb3);

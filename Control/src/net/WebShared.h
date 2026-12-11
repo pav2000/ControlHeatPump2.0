@@ -43,14 +43,14 @@ void vWebWorker(void *arg);
 struct type_socketData
   {
     EthernetClient client;                  // Клиент для работы с потоком
-    byte inBuf[W5200_MAX_LEN + 1];          // буфер для работы с w5200 (входной запрос); +1 байт под терминатор за полным пакетом
+    byte inBuf[NET_CHUNK_SIZE + 1];          // буфер веб-потока (входной запрос); +1 байт под терминатор за полным пакетом
     char *inPtr;                            // указатель в входном буфере с именем файла или запросом (копирование не делаем)
-    char outBuf[3*W5200_MAX_LEN];           // буфер для формирования ответа на запрос и чтение с карты
+    char outBuf[3*NET_CHUNK_SIZE];           // буфер для формирования ответа на запрос и чтение с карты
     int8_t sock;                            // сокет потока -1 свободный сокет
     uint8_t flags;                          // Флаги состояния потока
     uint16_t http_req_type;                 // Тип запроса
   };
-extern type_socketData Socket[W5200_THREAD];
+extern type_socketData Socket[WEB_THREAD_COUNT];
 // Увеличивается при переинициализации W5500. Поток, который отпустил сетевой
 // замок на ожидание, обязан проверить поколение перед продолжением работы.
 extern volatile uint32_t networkGeneration;
@@ -65,7 +65,7 @@ struct WebStat {
 	StatAcc  sockReq[8];    // по сокетам: запросов и время обслуживания каждого, мкс (видно, достаётся ли быстрому сокету 0 большая доля работы)
 	uint32_t sockBytes[8];  // по сокетам: отправлено байт
 	StatAcc  fileSend;      // отправка этого куска в сеть (sendBufferRTOS), мкс: в ней замок отдаётся на время ожидания места (ACK клиента), под замком остаётся только SEND_OK
-	uint32_t lockFail;      // замок не получен за W5200_TIME_WAIT
+	uint32_t lockFail;      // замок не получен за NET_LOCK_WAIT_MS
 	uint32_t slowStop;      // stop() дольше 100 мс
 	SockStat sock;          // состояния сокетов, выборка раз в WEBSTAT_PERIOD_MS
 };

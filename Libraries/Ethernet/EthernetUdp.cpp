@@ -26,7 +26,7 @@
  * bjoern@cs.stanford.edu 12/30/2008
  */
 
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 #include "Ethernet.h"
 #include "Udp.h"
@@ -41,7 +41,7 @@ uint8_t EthernetUDP::begin(uint16_t port)
   if (_sock != MAX_SOCK_NUM) return 0;
   for (uint8_t s = 0; s < MAX_SOCK_NUM; ++s) {
     uint8_t status;
-    if (W5100.sockUsable(s) && W5100.readSnSR(s, status) &&
+    if (W5500.sockUsable(s) && W5500.readSnSR(s, status) &&
         (status == SnSR::CLOSED || status == SnSR::FIN_WAIT)) return begin(port, s);
   }
   return 0;
@@ -196,6 +196,6 @@ int EthernetUDP::peek()
 void EthernetUDP::flush()
 {
   uint8_t status;
-  if (_remaining && W5100.readSnSR(_sock, status) && status == SnSR::UDP &&
+  if (_remaining && W5500.readSnSR(_sock, status) && status == SnSR::UDP &&
       discardReceive(_sock, _remaining)) _remaining = 0;
 }

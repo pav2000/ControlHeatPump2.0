@@ -31,7 +31,7 @@
 #ifndef MINI_PRINTF_FMT
 #define MINI_PRINTF_FMT(n, m)
 #endif
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 
 // ---------------------------------------------------------------------------

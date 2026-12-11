@@ -118,7 +118,7 @@ boolean Message::dnsUpdate() // запускается 0 потоке вебсе
 	}
 	if(dnsUpadateSMTP) //надо обновлятся
 	{
-		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 		check_address(messageSetting.smtp_server, messageSetting.smtp_serverIP);   // Получить адрес IP через DNS При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
 		dnsUpadateSMTP = false;
 		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) SemaphoreGive(xWebThreadSemaphore);
@@ -127,7 +127,7 @@ boolean Message::dnsUpdate() // запускается 0 потоке вебсе
 	if(dnsUpadateSMS) //надо обновлятся
 	{
 		if(xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
-			if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+			if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return false; // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 		} else Watchdog_AliveHere();
 		strcpy(tempBuf, sms_host(messageSetting.sms_service));   // check_address нужна строка в ОЗУ
 		check_address(tempBuf, messageSetting.sms_serviceIP);// При не удаче возвращается 0, при удаче: 1 - IP на входе (были цифры, DNS не нужен), 2 - был запрос к DNS и адрес получен
@@ -265,7 +265,7 @@ boolean Message::smtpReadLine(char *buf, uint16_t size, uint32_t timeout)
 		SemaphoreGive(xWebThreadSemaphore);             // отдать семафор для обработки других задач
 		_delay(poll < SMTP_POLL_FAST_N ? SMTP_POLL_FAST : SMTP_POLL_SLOW);
 		if(poll < SMTP_POLL_FAST_N) poll++;
-		if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+		if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 			// Семафор обратно не получен. Он сейчас у другой задачи, поэтому НИ трогать сокет,
 			// НИ отдавать семафор нельзя: он бинарный, и лишний Give освободил бы SPI из-под владельца.
 			smtpSemLost = true;
@@ -557,8 +557,8 @@ boolean Message::sendMail()
 	}
 
 	// Подготовка
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
-		return false; // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
+		return false; // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 	}
 
 	// 1. Соединение. Быстрый путь - по адресу из кеша, который заполняет dnsUpdate():
@@ -568,12 +568,12 @@ boolean Message::sendMail()
 	//    на другой адрес контроллер молчал бы до перезагрузки.
 	connected = false;
 	oldIP = messageSetting.smtp_serverIP;
-	if(!(oldIP == zeroIP)) connected = clientMessage.connect(oldIP, messageSetting.smtp_port, W5200_SOCK_SYS);
+	if(!(oldIP == zeroIP)) connected = clientMessage.connect(oldIP, messageSetting.smtp_port, NET_SYSTEM_SOCKET);
 	if(!connected) {
 		check_address(messageSetting.smtp_server, messageSetting.smtp_serverIP); // 0 - не удалось, 1 - на входе был IP, 2 - получен через DNS
 		if(!(messageSetting.smtp_serverIP == zeroIP) && !(messageSetting.smtp_serverIP == oldIP)) {
 			if(!(oldIP == zeroIP)) journal.jprintf("SMTP server address changed\n");
-			connected = clientMessage.connect(messageSetting.smtp_serverIP, messageSetting.smtp_port, W5200_SOCK_SYS);
+			connected = clientMessage.connect(messageSetting.smtp_serverIP, messageSetting.smtp_port, NET_SYSTEM_SOCKET);
 		}
 	}
 	if(!connected) {
@@ -841,7 +841,7 @@ static const char *sms_type_tag(MESSAGE ms)
 NOTIFY_TRY Message::smsExchange(const char *host)
 {
 	IPAddress zeroIP(0, 0, 0, 0);
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return NTRY_RETRY;
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return NTRY_RETRY;
 	if(messageSetting.sms_serviceIP == zeroIP) {
 		strcpy(retSMS, host);                                  // check_address нужна строка в ОЗУ
 		if(!check_address(retSMS, messageSetting.sms_serviceIP)) {
@@ -850,7 +850,7 @@ NOTIFY_TRY Message::smsExchange(const char *host)
 			return NTRY_RETRY;
 		}
 	}
-	if(!clientMessage.connect(messageSetting.sms_serviceIP, 80, W5200_SOCK_SYS)) {
+	if(!clientMessage.connect(messageSetting.sms_serviceIP, 80, NET_SYSTEM_SOCKET)) {
 		if(!GETBIT(WorkFlags, fWF_SMSSendError)) journal.jprintf("Connect failed: %s port: %d\n", host, 80);
 		strcpy(retSMS, "No connect "); strcat(retSMS, host);
 		clientMessage.stop();
@@ -872,7 +872,7 @@ NOTIFY_TRY Message::smsExchange(const char *host)
 		}
 		SemaphoreGive(xWebThreadSemaphore);
 		_delay(200);
-		if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return NTRY_FAIL;   // замок потерян: сокет не трогаем
+		if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return NTRY_FAIL;   // замок потерян: сокет не трогаем
 	}
 	uint16_t n = 0;
 	while(clientMessage.available() && n < LEN_MAILBUF - 1) {

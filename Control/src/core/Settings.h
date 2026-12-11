@@ -59,9 +59,6 @@ bool legacy_profile_sizes(uint8_t ver, LegacyProfileSizes *s, uint16_t hdr_size)
 // До версии 145 у расписания не было контрольной суммы.
 bool legacy_scheduler_has_crc(uint8_t ver);
 
-// До версии 139 счётчики лежали по другой схеме.
-bool legacy_motohour_needed(uint8_t ver);
-
 // Сериализует операции над областями настроек между вебом и задачей ТН.
 class SettingsLock {
 public:
@@ -109,26 +106,6 @@ enum class MotoHourLoad : uint8_t {
 
 #define I2C_COUNT_EEPROM_HEADER 0xAA
 
-// Формат версий <= 138. Оставлен, чтобы читать записи старых прошивок.
-// Порядок полей здесь ДРУГОЙ: после C2 идут E1,E2, и только потом D1,D2.
-struct type_motoHour_old
-{
-  uint8_t  Header;  // признак данных
-  uint8_t  flags;   // флаги
-  uint32_t H1;      // моточасы ТН ВСЕГО
-  uint32_t H2;      // моточасы ТН сбрасываемый счетчик (сезон)
-  uint32_t C1;      // моточасы компрессора ВСЕГО
-  uint32_t C2;      // моточасы компрессора сбрасываемый счетчик (сезон)
-  uint32_t E1;		// Значение потребленной энергии ВСЕГО
-  uint32_t E2;		// Значение потребленной энергии в начале сезона
-  uint32_t D1;      // Дата сброса общих счетчиков
-  uint32_t D2;      // дата сброса сезонных счетчиков
-  uint32_t P1;      // выработанное тепло  ВСЕГО
-  uint32_t P2;      // выработанное тепло  сбрасываемый счетчик (сезон)
-  uint32_t Z1;      // Резервный параметр 1
-  uint32_t Z2;      // Резервный параметр 2
-};
-
 struct type_motoHour
 {
   uint8_t  Header;  // признак данных
@@ -145,7 +122,7 @@ struct type_motoHour
   uint64_t P2;      // выработанное тепло  сбрасываемый счетчик (сезон) [ватт*ч * 1000 или кВт*ч * 1000000]
 };
 
-// Обе структуры пишутся в EEPROM сырыми байтами, поэтому их раскладка -
+// Структура пишется в EEPROM сырыми байтами, поэтому её раскладка -
 // формат хранения, а не деталь реализации. Вставка поля в середину молча
 // испортила бы счётчики у всех пользователей: заголовок проверяется, а
 // содержимое - нет. Проверки ниже ловят это на сборке.
@@ -155,13 +132,6 @@ static_assert(offsetof(type_motoHour, C2) == 16, "сдвинулось C2");
 static_assert(offsetof(type_motoHour, D1) == 20, "сдвинулось D1");
 static_assert(offsetof(type_motoHour, E1) == 32, "сдвинулось E1");
 static_assert(offsetof(type_motoHour, P2) == 56, "сдвинулось P2");
-
-// Старый формат: 52 байта, и E1 стоит ДО дат. Именно поэтому переход
-// нельзя сделать простым копированием структуры.
-static_assert(sizeof(type_motoHour_old) == 52, "раскладка старых счётчиков изменилась");
-static_assert(offsetof(type_motoHour_old, E1) == 20, "сдвинулось старое E1");
-static_assert(offsetof(type_motoHour_old, D1) == 28, "сдвинулось старое D1");
-static_assert(offsetof(type_motoHour_old, P1) == 36, "сдвинулось старое P1");
 
 inline void motohour_tick_minute(type_motoHour &m, bool compressor_on, bool hp_working,
                           int32_t &energy_in_work, int32_t &energy_out_work)
@@ -204,18 +174,6 @@ inline void motohour_reset(type_motoHour &m, bool full, uint32_t now,
 	m.D2 = now;        // дата сброса сезонных счетчиков
 	energy_in_work = 0;
 	energy_out_work = 0;
-}
-
-inline void motohour_migrate_from_138(type_motoHour &m, const type_motoHour_old &old)
-{
-	// H1, H2, C1, C2 в обоих форматах лежат на одних и тех же смещениях,
-	// поэтому они уже на месте и не переносятся.
-	m.D1 = old.D1;
-	m.D2 = old.D2;
-	m.E1 = old.E1;
-	m.E2 = old.E2;
-	m.P1 = old.P1;
-	m.P2 = old.P2;
 }
 
 // Результат проверки и применения файла с настройками.

@@ -1,4 +1,4 @@
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 
 extern "C" {
@@ -47,7 +47,7 @@ int EthernetClient::connect(IPAddress ip, uint16_t port)
   if (_sock != MAX_SOCK_NUM) return 0;
   for (SOCKET sock = 0; sock < MAX_SOCK_NUM; ++sock) {
     uint8_t status;
-    if (W5100.sockUsable(sock) && W5100.readSnSR(sock, status) &&
+    if (W5500.sockUsable(sock) && W5500.readSnSR(sock, status) &&
         (status == SnSR::CLOSED || status == SnSR::FIN_WAIT || status == SnSR::CLOSE_WAIT))
       return connect(ip, port, sock);
   }
@@ -77,7 +77,7 @@ int EthernetClient::connect(IPAddress ip, uint16_t port, uint8_t sock)
     const uint32_t started = millis();
     do {
       uint8_t status;
-      if (!W5100.readSnSR(sock, status) || status == SnSR::CLOSED) break;
+      if (!W5500.readSnSR(sock, status) || status == SnSR::CLOSED) break;
       if (status == SnSR::ESTABLISHED) {
         _sock = sock;
         return 1;
@@ -142,7 +142,7 @@ size_t EthernetClient::write_buffer(uint8_t byte)
 // pav2000 Возвращает число доступных байтов в RX текущего сокета или 0 при сбое.
 int EthernetClient::available()
 {
-  return W5100.getRXReceivedSize(_sock);
+  return W5500.getRXReceivedSize(_sock);
 }
 
 // pav2000 Извлекает один байт из RX, возвращает его значение или -1 при отсутствии данных или сбое.
@@ -212,14 +212,14 @@ uint8_t EthernetClient::connected() {
 //  return !(s == SnSR::LISTEN || s == SnSR::CLOSED || s == SnSR::FIN_WAIT || /
 //    (s == SnSR::CLOSE_WAIT && !available()));
   uint8_t status;
-  return W5100.readSnSR(_sock, status) &&
+  return W5500.readSnSR(_sock, status) &&
          !(status == SnSR::LISTEN || status == SnSR::CLOSED || status == SnSR::FIN_WAIT ||
-           (status == SnSR::CLOSE_WAIT && !W5100.getRXReceivedSize(_sock)));
+           (status == SnSR::CLOSE_WAIT && !W5500.getRXReceivedSize(_sock)));
 }
 
 uint8_t EthernetClient::status() {
   if (_sock == MAX_SOCK_NUM) return SnSR::CLOSED;
-  return W5100.readSnSR(_sock);
+  return W5500.readSnSR(_sock);
 }
 
 // the next function allows us to use the client returned by
@@ -236,7 +236,7 @@ bool EthernetClient::operator==(const EthernetClient& rhs) {
 // Возврат объема сободного места в буфере  на запись
 int EthernetClient::get_freeTX() {
     if (_sock != MAX_SOCK_NUM)
-        return W5100.getTXFreeSize(_sock);
+        return W5500.getTXFreeSize(_sock);
    return 0;
 }
 
@@ -244,5 +244,5 @@ int EthernetClient::get_freeTX() {
 int EthernetClient::get_ReceivedSizeRX()
 {
   uint16_t count;
-  return W5100.getRXReceivedSize(_sock, count) ? count : -1;
+  return W5500.getRXReceivedSize(_sock, count) ? count : -1;
 }

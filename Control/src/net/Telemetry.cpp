@@ -19,7 +19,7 @@
 // Отправка телеметрии: народный мониторинг, MQTT, ThingSpeak.
 
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "utility/socket.h"
 #include <ICMPPing.h>
 // ICMPPing.h заканчивается непарным "#pragma pack(1)" - без восстановления.
@@ -27,7 +27,7 @@
 // структуры получают раскладку, отличную от остальных файлов. Снимаем здесь,
 // чтобы не зависеть от того, какая копия библиотеки подхватится сборкой.
 #pragma pack()
-#include "MQTT.h"         // clientMQTT, w5200_MQTT, объявления этих функций
+#include "MQTT.h"         // clientMQTT, mqttClient, объявления этих функций
 #include "../core/HeatPump.h"     // HP: настройки, датчики, счётчики
 #include "../log/Journal.h"      // journal
 #include "../hw/Hardware.h"     // Modbus, IPAddress2String
@@ -132,7 +132,7 @@ static int16_t nm_read_line(EthernetClient &c, char *buf, uint16_t size, uint32_
 		SemaphoreGive(xWebThreadSemaphore);                   // отдать семафор для обработки других задач
 		_delay(poll < NARMON_POLL_FAST_N ? NARMON_POLL_FAST : NARMON_POLL_SLOW);
 		if(poll < NARMON_POLL_FAST_N) poll++;
-		if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+		if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 			// Семафор обратно не получен. Он сейчас у другой задачи, поэтому НИ трогать сокет,
 			// НИ отдавать семафор нельзя: он бинарный, и лишний Give освободил бы SPI из-под владельца.
 			buf[pos] = '\0';
@@ -159,8 +159,8 @@ boolean sendNarodMon2022(boolean debug)
 		return true;                                 // Пока MAC не сменят, повторять бессмысленно
 	}
 
-	// Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) return false;
+	// Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) return false;
 	if(!linkStatusWiznet(false)) {                   // Нет связи выходим
 		journal.jprintf((char*)"sendNarodMon2022: no link.\n");
 		SemaphoreGive(xWebThreadSemaphore);
@@ -247,13 +247,13 @@ boolean sendNarodMon2022(boolean debug)
 	// иначе после переезда сервера на другой адрес контроллер молчал бы до перезагрузки.
 	HP.clMQTT.recoverNARMON();                       // Если прошлая отправка была неудачной - реанимируем связь
 	oldIP = HP.clMQTT.get_narodMon_serverIP();
-	if(!(oldIP == zeroIP)) flag = tTCP.connect(oldIP, HP.clMQTT.get_narodMon_port(), W5200_SOCK_SYS);
+	if(!(oldIP == zeroIP)) flag = tTCP.connect(oldIP, HP.clMQTT.get_narodMon_port(), NET_SYSTEM_SOCKET);
 	if(!flag) {
 		check_address(HP.clMQTT.get_narodMon_server(), newIP); // 0 - не удалось, 1 - на входе был IP, 2 - получен через DNS
 		if(!(newIP == zeroIP) && !(newIP == oldIP)) {
 			HP.clMQTT.set_narodMon_serverIP(newIP);
 			if(!(oldIP == zeroIP)) journal.jprintf((char*)ChangeIP, HP.clMQTT.get_narodMon_server());
-			flag = tTCP.connect(newIP, HP.clMQTT.get_narodMon_port(), W5200_SOCK_SYS);
+			flag = tTCP.connect(newIP, HP.clMQTT.get_narodMon_port(), NET_SYSTEM_SOCKET);
 		}
 	}
 	if(!flag) {
@@ -674,10 +674,10 @@ MqttResult sendThingSpeak()
 }
   
 // Возвращает строковое описание состояния клиента MQTT.
-// Аргументов нет. Читает состояние из w5200_MQTT.
+// Аргументов нет. Читает состояние из mqttClient.
 char *get_stateMQTT()
 {
-    switch (w5200_MQTT.state())
+    switch (mqttClient.state())
         {
         case MQTT_CONNECTION_TIMEOUT      : return (char*)"MQTT_CONNECTION_TIMEOUT";
         case MQTT_CONNECTION_LOST         : return (char*)"MQTT_CONNECTION_LOST";

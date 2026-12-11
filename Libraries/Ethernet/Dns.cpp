@@ -4,7 +4,7 @@
 //
 // Added TCP-DNS client and some optimisation by vad7@yahoo.com
 
-#include "utility/w5100.h"
+#include "utility/w5500.h"
 #include "EthernetUdp.h"
 #include "utility/util.h"
 

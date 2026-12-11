@@ -432,7 +432,7 @@ int8_t devVaconFC::get_readState()
 int8_t devVaconFC::set_target(int16_t x, boolean show, int16_t _min, int16_t _max)
 {
 #ifndef DEMO
-	if(!get_present() || GETBIT(flags, fErrFC)) return err;
+	if(!get_present() || GETBIT(flags, fErrFC)) return ErrorNumber(ErrorCatalog::Code::kFC_BLOCK);
 #endif
 	x = fcVaconTarget(x, _min, _max, GETBIT(HP.Option.flags, fBackupPower), _data.maxFreqGen);
 #ifdef DEMO
@@ -540,12 +540,13 @@ int8_t devVaconFC::start_FC()
         HP.raise_Error(ErrorCatalog::Code::kFC_BLOCK, "VACON");
         return err;
     } // выходим если нет инвертора или он заблокирован по ошибке
+    if(FC_target <= 0) return err = ErrorNumber(ErrorCatalog::Code::kCOMP_START_BLOCKED);
     err = OK;
 #ifndef FC_ANALOG_CONTROL // Не аналоговое управление
 
 #ifdef DEMO
 #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
-    HP.dRelay[RCOMP].set_ON(); // ПЛОХО через глобальную переменную
+    if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
 #endif // FC_USE_RCOMP
     if(err == OK) {
         SETBIT1(flags, fOnOff);
@@ -587,7 +588,7 @@ int8_t devVaconFC::start_FC()
 
 	if(err == OK) {
 #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
-		HP.dRelay[RCOMP].set_ON();
+		if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
 #else
 		err = write_0x06_16(FC_CONTROL, FC_C_RUN, &exchange); // Команда Ход
 #endif
@@ -605,7 +606,7 @@ xStarted:
 #else //  FC_ANALOG_CONTROL
 #ifdef DEMO
 #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
-    HP.dRelay[RCOMP].set_ON(); // ПЛОХО через глобальную переменную
+    if((err = HP.dRelay[RCOMP].set_ON()) != OK) return err;
 #endif // FC_USE_RCOMP
 xStarted:
     dac = fcDacCode(FC_target, FC_BASE_FREQ, _data.level0, _data.level100);
@@ -619,7 +620,11 @@ xStarted:
 #ifdef FC_USE_RCOMP // Использовать отдельный провод для команды ход/стоп
         dac = fcDacCode(FC_target, FC_BASE_FREQ, _data.level0, _data.level100);
         analogWrite(pin, dac);
-        HP.dRelay[RCOMP].set_ON(); // ПЛОХО через глобальную переменную
+        if((err = HP.dRelay[RCOMP].set_ON()) != OK) {
+            dac = 0;
+            analogWrite(pin, dac);
+            return err;
+        }
 #else
         err = ErrorNumber(ErrorCatalog::Code::kFC_CONFIG);
         SETBIT1(flags, fErrFC);
@@ -849,8 +854,7 @@ boolean devVaconFC::set_paramFC(char *var, float f)
 	if(stored >= 0) return stored != 0;
 	const int16_t x = f;
 	if(strcmp(var, fc_ON_OFF) == 0) {
-		if(x == 0) stop_FC(); else start_FC();
-		return true;
+		return (x == 0 ? stop_FC() : start_FC()) == OK;
 	}
 	if(strcmp(var, fc_AUTO_RESET_FAULT) == 0) {
 		_data.setup_flags = (_data.setup_flags & ~(1 << fAutoResetFault)) | ((x != 0) << fAutoResetFault);

@@ -86,22 +86,17 @@ uint16_t lastErrorFreeRtosCode;                     // код последней
 uint32_t startSupcStatusReg;                        // Состояние при старте SUPC Supply Controller Status Register - проверяем что с питание
 
 
-#if defined(W5500_ETHERNET_SHIELD)                  // Задание имени чипа для вывода сообщений
-  const char nameWiznet[] ={"W5500"};
-#elif defined(W5200_ETHERNET_SHIELD)
-  const char nameWiznet[] ={"W5200"};
-#else
-  const char nameWiznet[] ={"W5100"};
-#endif
+// Имя сетевого чипа для журнала и веб-диагностики.
+const char nameWiznet[] = "W5500";
 
 // Глобальные переменные
 EthernetServer server1(80);                         // сервер
 EthernetUDP Udp;                                    // Для NTP сервера
-EthernetClient ethClient(W5200_SOCK_SYS);           // для MQTT
+EthernetClient ethClient(NET_SYSTEM_SOCKET);           // для MQTT
 
 
 #include <PubSubClient.h>                   // передаланная под многозадачность  http://knolleary.net
-PubSubClient w5200_MQTT(ethClient);  	    // клиент MQTT
+PubSubClient mqttClient(ethClient);  	    // клиент MQTT
 
 // I2C eeprom Размер в килобитах, число чипов, страница в байтах, адрес на шине, тип памяти:
 extEEPROM eepromI2C(I2C_SIZE_EEPROM,I2C_MEMORY_TOTAL/I2C_SIZE_EEPROM,I2C_PAGE_EEPROM,I2C_ADR_EEPROM,I2C_FRAM_MEMORY);
@@ -123,7 +118,7 @@ Nextion myNextion;                                                     // Дис
 // Флаги потока перенесены в WebShared.h, к самой структуре.
 
 // Буферы веб-потоков. Структура объявлена в WebShared.h.
-type_socketData Socket[W5200_THREAD];   // Требует много памяти 4*W5200_MAX_LEN*W5200_THREAD=24 кб
+type_socketData Socket[WEB_THREAD_COUNT];   // Требует много памяти 4*NET_CHUNK_SIZE*WEB_THREAD_COUNT=24 кб
 
 // Счётчик статистики времени выполнения, используемый FreeRTOS.
 volatile unsigned long ulHighFrequencyTimerTicks;

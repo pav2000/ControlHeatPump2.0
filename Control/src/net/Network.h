@@ -57,15 +57,15 @@ extern const char nameWiznet[];
 
 uint16_t sendPacketRTOS(uint8_t thread, const uint8_t *buf, uint16_t len);
 void netApplyRtr();             // записать в чип таймаут повтора пакета (net.rtr) и число повторов; замок сети держит вызывающий
-extern uint8_t netLayoutMode;   // действующая раскладка буферов сокетов (NetLayout.h), меняется только в initW5200 при закрытых сокетах; читается без замка
+extern uint8_t netLayoutMode;   // действующая раскладка буферов сокетов (NetLayout.h), меняется только в initW5500 при закрытых сокетах; читается без замка
 uint16_t sendConstRTOS(uint8_t thread, const char *buf);
 uint16_t sendBufferRTOS(uint8_t thread, const uint8_t *buf, uint16_t len);
 uint16_t sendPrintfRTOS(uint8_t thread, const char *format, ...) MINI_PRINTF_FMT(2, 3);
 void     beginWeb(uint16_t port);         // поднять слушающий сокет веб-сервера
 struct ApiOut;
 void     socketInfoApi(ApiOut *o);        // то же JSON-массивом для /api (sys.sockets)
-boolean  initW5200(boolean flag);
-void     pingW5200(boolean f);            // разрешить/запретить ответ на ping
+boolean  initW5500(boolean flag);
+void     setW5500PingBlocked(boolean f);            // разрешить/запретить ответ на ping
 boolean  linkStatusWiznet(boolean show);
 // Четыре октета IPv4 в рабочих настройках и записи EEPROM.
 struct SavedIPv4 {

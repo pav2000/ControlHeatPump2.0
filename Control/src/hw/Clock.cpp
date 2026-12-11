@@ -19,13 +19,12 @@
 // ---- Работа со временем ----
 #include "../../Constant.h"                       // Вся конфигурация и константы проекта Должен быть первым !!!!
 #include <rtc_clock.h>                      // Работа со встроенными часами
-#include "stdlib.h"
 #include "Clock.h"
 #include "../util/DateTime.h"     // форматирование, к которому сводится вывод
 #include "../core/HeatPump.h"     // HP: адрес NTP-сервера, флаг обновления, uptime
 #include "../log/Journal.h"      // journal
 #include "Hardware.h"     // getTime_RtcI2C, rtcSAM3X8
-#include "../net/Network.h"      // check_address, Udp, сокет W5200_SOCK_SYS
+#include "../net/Network.h"      // check_address, Udp, сокет NET_SYSTEM_SOCKET
 #include "../core/Rtos.h"         // семафор сети, Watchdog_AliveHere
 #include "../core/Protections.h"
 
@@ -140,113 +139,6 @@ static void logNtpJump(uint32_t current, uint32_t proposed)
 	              forward ? "+" : "-", (unsigned)(forward ? proposed - current : current - proposed), (unsigned)NTP_MAX_JUMP_S);
 }
 
-#ifdef HTTP_TIME_REQUEST
-// Формат HTTP 1.0 GET запроса: "http://server:port/curr_time.csv"
-// Ответ: "UTC time sec;"
-static EthernetClient tTCP; // For get time
-static char NTP_buffer[20];
-
-// True - OK
-boolean set_time_NTP(void)
-{
-	unsigned long secs = 0;
-	int8_t flag = 0;
-	IPAddress ip(0, 0, 0, 0);
-	// Если запущен шедулер то захватываем семафор
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
-		ntp_done(NTP_RES_BUSY);
-		return false;
-	}  // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
-	journal.jprintf("Update time from: %s\n", HP.get_serverNTP());
-	if(check_address(HP.get_serverNTP(), ip) == 0) {
-		SemaphoreGive(xWebThreadSemaphore);
-		ntp_done(NTP_RES_DNS);
-		return false;
-	}  // DNS - ошибка выходим
-	char *p = strchr(HP.get_serverNTP(), ':');
-	uint16_t port = 80;
-	if(p != NULL) port = atoi(p + 1);
-
-	// 2. Посылка пакета
-	for(uint8_t i = 0; i < NTP_REPEAT; i++)                                       // Делам 5 попыток получить время
-	{
-		Watchdog_AliveHere();                                            // Сбросить вачдог
-		flag = tTCP.connect(ip, port, W5200_SOCK_SYS);
-		if(!flag) {
-			journal.jprintf(" connect fail\n");
-		} else {
-			tTCP.write_buffer_flash((uint8_t *) &http_get_str1, sizeof(http_get_str1)-1);
-			tTCP.write_buffer_flash((uint8_t *) HTTP_TIME_REQ, sizeof(HTTP_TIME_REQ)-1);
-			tTCP.write_buffer_flash((uint8_t *) &http_get_str2, sizeof(http_get_str2)-1);
-			tTCP.write_buffer((uint8_t *) HP.get_serverNTP(), strlen(HP.get_serverNTP()));
-			tTCP.write_buffer_flash((uint8_t *) &http_get_str3, sizeof(http_get_str3)-1);
-			if(tTCP.write((const uint8_t *)NULL, (size_t)0) == 0) {
-				journal.jprintf(" send error\n");
-			} else {
-				uint8_t wait = 20;
-				bool locked = true;      // замок сети у нас; в цикле он отпускается и может не вернуться
-				flag = 0;
-				while(wait--) { // ожидание ответа
-					SemaphoreGive(xWebThreadSemaphore);
-					_delay(100);
-					if(SemaphoreTake(xWebThreadSemaphore,(W5200_TIME_WAIT/portTICK_PERIOD_MS))==pdFALSE) { locked = false; break; } // SEM-OK: ниже сразу выход без замка и без обращения к сокету
-					if(tTCP.available()) {
-						flag = 1;
-						break;
-					}
-				}
-				if(!locked) {            // замок не вернули: шина SPI чужая, сокет закроет checkSockStatus, отдавать нечего
-					ntp_done(NTP_RES_BUSY);
-					return false;  // SEM-OK: замок потерян, отдавать нечего
-				}
-				if(flag > 0) { // Ответ получен, формат: "<время UTC>;"
-					if(tTCP.read((uint8_t *)&NTP_buffer, sizeof(http_key_ok1)-1) == sizeof(http_key_ok1)-1) {
-						if(memcmp(&NTP_buffer, &http_key_ok1, sizeof(http_key_ok1)-1) == 0) {
-							if(tTCP.read((uint8_t *)&NTP_buffer, 3 + sizeof(http_key_ok2)-1) == 3 + sizeof(http_key_ok2)-1) { // HTTP/
-								if(memcmp((uint8_t *)&NTP_buffer + 3, &http_key_ok2, sizeof(http_key_ok2)-1) == 0) {	// 200 OK
-									flag = -6;
-									while(tTCP.available()) {
-										if(tTCP.read() == '\r' && tTCP.read() == '\n' && tTCP.read() == '\r' && tTCP.read() == '\n') { // тело
-											memset(&NTP_buffer, 0, sizeof(NTP_buffer));
-											tTCP.read((uint8_t *)&NTP_buffer, sizeof(NTP_buffer));
-											uint32_t hs = 0;
-											if(Http_ParseTime(NTP_buffer, sizeof(NTP_buffer), &hs) == NTP_PKT_OK) { secs = hs; flag = 1; }
-											else flag = -7;           // нет «;», не число или год вне 2024...2099
-											break;
-										}
-									}
-								} else flag = -5;
-							} else flag = -4;
-						} else flag = -3;
-					} else flag = -2;
-				} else flag = -1;
-			}
-			tTCP.stop();
-			if(flag > 0) break; else journal.jprintf(" Error %d\n", flag);
-		}
-	}
-	const uint32_t current = rtcSAM3X8.unixtime(), secsLocal = flag > 0 ? networkTimeLocal(secs) : 0;
-	if(flag > 0 && !Ntp_JumpOk(current, secsLocal)) {   // Недопустимый скачок оставляет календарь без изменений.
-		logNtpJump(current, secsLocal);
-		flag = -8;
-	}
-	if(flag > 0) {  // Обновление времени если оно получено
-		unsigned long lt = rtcSAM3X8.unixtime();
-		setClockLogged(secsLocal);
-		// обновились, можно и часы i2c обновить
-		ClockConfirmTime();
-		saveTime_RtcI2C();
-		{ char d_[NOW_DATE_LEN], t_[NOW_TIME_LEN]; journal.jprintf("OK\n Set time from server: %s %s", NowDateToStr(d_), NowTimeToStr(t_)); }
-		journal.jprintf(", was: %02lu:%02lu:%02lu\n", lt % 86400L / 3600, lt % 3600 / 60, lt % 60);
-	}
-	SemaphoreGive(xWebThreadSemaphore);
-	// flag: 1 - получено, 0 - не соединились, -1 - нет ответа, -2...-8 - ответ неверный (разбор заголовка и тела; -8 - скачок часов больше суток)
-	ntp_done(flag > 0 ? NTP_RES_OK : flag < -1 ? NTP_RES_BADANSWER : NTP_RES_NOANSWER);
-	return flag > 0;
-}
-
-#else
-
 // send an NTP request to the time server at the given address
 // true если нет ошибок
 static boolean sendNTPpacket(IPAddress &ip)
@@ -266,7 +158,7 @@ static boolean sendNTPpacket(IPAddress &ip)
 	packetBuffer[15] = 52;
 	// all NTP fields have been given values, now
 	// you can send a packet requesting a timestamp:
-	if(Udp.beginPacket(ip, NTP_PORT, W5200_SOCK_SYS) == 1) {
+	if(Udp.beginPacket(ip, NTP_PORT, NET_SYSTEM_SOCKET) == 1) {
 		Udp.write(packetBuffer, NTP_PACKET_SIZE);
 		if(Udp.endPacket() != 1) {
 			journal.jprintf("Send packet NTP error\n");
@@ -279,8 +171,8 @@ static boolean sendNTPpacket(IPAddress &ip)
 	return true;
 }
 
-// Функция обновления времени по ntp вызывается из задачи или кнопкой. true - если время обновлено
-// Запрос времени от NTP сервера, возвращает время как long
+// Без аргументов запрашивает время по NTP с адреса из настроек.
+// Возвращает true при успешном обновлении часов.
 boolean set_time_NTP(void)
 {
 	uint32_t secs = 0;
@@ -293,10 +185,10 @@ boolean set_time_NTP(void)
 	Watchdog_AliveHere();                                        // Сбросить вачдог  при ошибке долго ждем
 
 	// Если запущен шедулер то захватываем семафор
-	if(SemaphoreTake(xWebThreadSemaphore, (W5200_TIME_WAIT / portTICK_PERIOD_MS)) == pdFALSE) {
+	if(SemaphoreTake(xWebThreadSemaphore, (NET_LOCK_WAIT_MS / portTICK_PERIOD_MS)) == pdFALSE) {
 		ntp_done(NTP_RES_BUSY);
 		return false;
-	}  // Захват семафора потока или ОЖИДАНИЕ W5200_TIME_WAIT, если семафор не получен то выходим
+	}  // Захват семафора потока или ОЖИДАНИЕ NET_LOCK_WAIT_MS, если семафор не получен то выходим
 	// DNS запрос для определения адреса
 
 	if(check_address(HP.get_serverNTP(), ip) == 0) {
@@ -306,7 +198,7 @@ boolean set_time_NTP(void)
 	}  // DNS - ошибка выходим
 
 	// 2. Посылка пакета
-	if(!Udp.begin(NTP_LOCAL_PORT, W5200_SOCK_SYS)) {
+	if(!Udp.begin(NTP_LOCAL_PORT, NET_SYSTEM_SOCKET)) {
 		journal.jprintf(" UDP fail\n");
 		SemaphoreGive(xWebThreadSemaphore);
 		ntp_done(NTP_RES_SOCKET);
@@ -355,7 +247,6 @@ boolean set_time_NTP(void)
 	return flag;
 }
 
-#endif // HTTP_TIME_REQUEST
 
 // Выбор формата uptime. Обязан быть здесь, а не в DateTime.cpp: SENSOR_IP
 // приходит из Config.h, которого модуль не видит, и такой #ifdef там молча

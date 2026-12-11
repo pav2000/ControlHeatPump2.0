@@ -1,5 +1,6 @@
 /*
-* Copyright (c) 2010 by WIZnet <support@wiznet.co.kr>
+ * Copyright (c) 2010 by WIZnet <support@wiznet.co.kr>
+ * Copyright (c) 2013 by WIZnet <support@wiznet.co.kr>
  *
  * This file is free software; you can redistribute it and/or modify
  * it under the terms of either the GNU General Public License version 2
@@ -9,6 +10,24 @@
 
 #ifndef	W5500_H_INCLUDED
 #define	W5500_H_INCLUDED
+
+#if defined(ARDUINO) && ARDUINO >= 100
+  #include "Arduino.h"
+#else
+  #include "WProgram.h"
+#endif
+
+// ----------- Настройки либы ---------------
+extern uint8_t SPI_RATE; // делитель для SPI шины, 2=42MHz, 3=28MHz, 4=21MHz
+#define SPI_CS 10        // Ножка CS SPI для сети
+
+#define W5500_EXEC_CMD_TIMEOUT 30000  // ms
+// Обмен с чипом - через общую шину SPI0 с DMA (Libraries/SpiBus/SpiBus.h), прежний выбор USE_NATIVE_SAM3X_SPI убран
+
+typedef uint8_t SOCKET;
+
+//#define WIZ550io_WITH_MACADDRESS // Use assigned MAC address of WIZ550io
+#define MAX_SOCK_NUM 8
 
 #include "NetLayout.h"   // раскладка буферов передачи сокетов (NL_MODE_*)
 
@@ -329,7 +348,7 @@ private:
 #endif // ARDUINO_ARCH_AVR
 };
 
-extern W5500Class W5100;
+extern W5500Class W5500;  // Экземпляр драйвера сетевого контроллера
 
 // pav2000 Читает len байтов из регистров сокета s по адресу addr в buf. Возвращает len при успехе, иначе 0.
 uint16_t W5500Class::readSn(SOCKET s, uint16_t addr, uint8_t *buf, uint16_t len) {
