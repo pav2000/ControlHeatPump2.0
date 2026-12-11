@@ -88,13 +88,15 @@ struct Entry {
 	uint32_t name;    // Абсолютный адрес имени файла в памяти.
 };
 
-// pav2000 Читает каталог в dir и инициализирует его на чистой памяти. Возвращает статус операции.
-Status readDirectory(Directory &dir)
+// pav2000 Читает каталог в dir и возвращает статус операции.
+// Стёртый заголовок инициализирует только при initializeBlank=true.
+Status readDirectory(Directory &dir, bool initializeBlank = true)
 {
 	uint32_t header[2];
 	if (SerialFlash.Capacity < HeaderSize) return Status::Corrupt;
 	if (!SerialFlash.read(0, header, sizeof(header))) return Status::Io;
 	if (header[0] == UINT32_MAX && header[1] == UINT32_MAX) {
+		if (!initializeBlank) return Status::Blank;
 		const uint32_t initial[] = {Signature, ((DefaultNamesSize / 4) << 16) | DefaultSlots};
 		if (HeaderSize + DefaultSlots * 12u + DefaultNamesSize > SerialFlash.Capacity) return Status::Corrupt;
 		if (!SerialFlash.write(0, initial, sizeof(initial)) ||
@@ -283,14 +285,15 @@ bool SerialFlashChip::remove(SerialFlashFile &file)
 	return true;
 }
 
-// pav2000 Возвращает размер свободной области данных или 0. Записывает статус в out, если он передан.
-uint32_t SerialFlashChip::free_size(SerialFlashStatus *out)
+// pav2000 Возвращает размер свободной области данных или 0 и записывает статус в out.
+// При initializeBlank=false проверяет каталог без записи заголовка.
+uint32_t SerialFlashChip::free_size(SerialFlashStatus *out, bool initializeBlank)
 {
 	Directory dir;
 	Entry entry;
 	uint16_t index;
 	uint32_t address, name;
-	Status status = readDirectory(dir);
+	Status status = readDirectory(dir, initializeBlank);
 	if (status == Status::Ok) {
 		status = findEntry(dir, nullptr, index, entry);
 		if (status == Status::NotFound) status = nextSpace(dir, index, address, name);

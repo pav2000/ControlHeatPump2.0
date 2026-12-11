@@ -40,7 +40,8 @@ enum class SerialFlashStatus : int8_t {
 	NoSpace = -4, // В области имён или данных недостаточно места.
 	Io = -5,      // Отказ обмена с микросхемой.
 	Invalid = -6, // Недопустимые аргументы операции.
-	NotFound = -7 // Запись с данным именем отсутствует.
+	NotFound = -7, // Запись с данным именем отсутствует.
+	Blank = -8     // Заголовок каталога стёрт, инициализация запрещена.
 };
 
 class SerialFlashChip
@@ -72,7 +73,9 @@ public:
 	static bool remove(SerialFlashFile &file);
 	static void opendir() { dirindex = 0; }
 	static bool readdir(char *filename, uint32_t strsize, uint32_t &filesize, SerialFlashStatus *status = nullptr);
-	static uint32_t free_size(SerialFlashStatus *status = nullptr);
+	// Возвращает свободные байты и записывает результат проверки в status, если он задан.
+	// При initializeBlank=false стёртый заголовок только читается.
+	static uint32_t free_size(SerialFlashStatus *status = nullptr, bool initializeBlank = true);
 	static uint32_t Capacity;
 private:
 	static uint16_t dirindex; // current position for readdir()

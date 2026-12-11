@@ -27,6 +27,15 @@
 .seg2{display:inline-flex;background:var(--seg);border-radius:12px;padding:3px}
 .seg2 a{white-space:nowrap;padding:7px 16px;border-radius:9px;font-weight:700;font-size:13px;color:var(--mute);cursor:pointer}
 .seg2 a.on{background:var(--card);color:var(--ink);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.storage{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:8px;margin-top:10px}
+.storage-disk{min-width:0;background:var(--bg);border-radius:10px;padding:7px 10px}
+.storage-disk .row{justify-content:space-between;gap:4px;flex-wrap:wrap}
+.storage-disk small{display:block;color:var(--mute)}
+.storage-disk meter{display:block;width:100%;height:8px;margin:4px 0}
+.storage-disk meter[hidden]{display:none}
+.storage-disk meter::-webkit-meter-bar{background:var(--line);border:0}
+.storage-disk meter::-webkit-meter-optimum-value{background:var(--acc)}
+.storage-disk meter::-moz-meter-bar{background:var(--acc)}
 .steps{counter-reset:s;list-style:none;margin:0;padding:0}
 .steps li{counter-increment:s;display:flex;gap:12px;padding:8px 0;align-items:flex-start}
 .steps li:before{content:counter(s);flex:none;width:24px;height:24px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:12px;font-weight:800}
@@ -130,6 +139,38 @@ function addFiles(list) {
 	put('drop-sel', webFiles.length ? 'выбрано ' + webFiles.length + ' файл(ов): ' + webFiles.slice(0, 4).map(function(f) { return f.name; }).join(', ') + (webFiles.length > 4 ? '…' : '') + ' · ' + Math.round(size / 1024) + ' КБ' : '');
 }
 var uploading = false;
+// Номер последнего запроса ёмкости, чтобы запоздавший ответ не затирал новые данные.
+var storageRequest = 0;
+// Форматирует число байтов в двоичных единицах. Возвращает число с единицей измерения.
+// Для пары «свободно из всего» единицу выбирает по общему объёму.
+function storageSpace(free, total) {
+	var unit = total >= 1073741824 ? 1073741824 : 1048576;
+	return 'Свободно ' + (free / unit).toLocaleString('ru', {maximumFractionDigits: 2}) +
+		' из ' + (total / unit).toLocaleString('ru', {maximumFractionDigits: 2}) + (unit == 1048576 ? ' МиБ' : ' ГиБ');
+}
+// Обновляет обе шкалы по одному запросу без аргументов. При ошибке скрывает старый процент.
+// Ответ, пришедший во время загрузки или после более нового запроса, пропускает.
+function refreshStorage() {
+	var request = ++storageRequest;
+	api.get({k: ['sys.storage']}, function(D, E) {
+		if(uploading || request != storageRequest) return;
+		var data = D['sys.storage'] || {};
+		[['flash', 'SPI Flash недоступна'], ['sd', 'SD-карта недоступна']].forEach(function(media) {
+			var id = media[0], disk = data[id], meter = $('storage-' + id);
+			var valid = disk && disk.total > 0;
+			var used = valid ? Math.min(100, Math.floor(100 * (disk.total - disk.free) / disk.total)) : 0;
+			meter.hidden = !valid;
+			meter.value = used;
+			$('storage-' + id + '-used').textContent = valid ? used + '% занято' : '';
+			$('storage-' + id + '-free').textContent = valid ? storageSpace(disk.free * disk.unit, disk.total * disk.unit) :
+				disk === 'full' ? 'Нет места для новых файлов' :
+				disk === 'absent' ? media[1] : disk === 'blank' ? 'Каталог не инициализирован' :
+				E['sys.storage'] === 'busy' ? 'Идёт запись файлов' : 'Нет данных';
+		});
+	});
+}
+// Записывает выбранные веб-файлы на накопитель dest и показывает ход операции.
+// После успешного завершения перечитывает объёмы обоих накопителей.
 function sendWeb(dest) {
 	if(uploading) return;
 	if(!webFiles.length) { stToast('Выберите файлы для записи.', true); return; }
@@ -140,12 +181,14 @@ function sendWeb(dest) {
 	var fail = function(msg, f) {
 		busy(false);
 		upState('bad', 'Ошибка' + (f ? ' на файле <code>' + stEsc(f.name) + '</code> (' + (i + 1) + ' из ' + n + ')' : '') + ': ' + stEsc(msg) + '. Записано файлов: ' + i + '.', 0);
+		refreshStorage();
 	};
 	var step = function() {
 		if(i >= n) {
 			post('*' + dest + '_END*', '', function() {
 				busy(false);
 				upState('ok', 'Готово: записано <b>' + n + ' файл(ов)</b>. Сделайте сброс контроллера.', 100);
+				refreshStorage();
 				stToast('Файлы записаны.');
 			}, function(m) { fail(m, null); });
 			return;
@@ -181,6 +224,8 @@ function prepUpdate() {
 	api['do']('save.prepare_update', function(v, e) { stToast(!e ? 'Контроллер подготовлен к обновлению.' : e == 'busy' ? 'Подготовка не выполнена: компрессор работает. Остановите ТН.' : 'Подготовка не выполнена (' + (stErrText(e)) + ').', !!e); }, undefined, 30000);
 }
 
+// Загружает данные страницы, обновляет шкалы и подключает обработчики выбора файлов.
+// Использует DOM текущей страницы и запускает опрос состояния ТН.
 window.onload = function() {
 	stPanel({apply: false, note: 'Источник веб-страниц сохраняется записью в EEPROM.'});
 	$('dl1').innerHTML = dlRow('Руководство пользователя', 'manual.pdf', 'manual.pdf') + dlRow('Текущее состояние ТН', 'state.txt', 'state.txt') + dlRow('Настройки ТН в текстовом виде', 'settings.txt', 'settings.txt',
@@ -194,6 +239,7 @@ window.onload = function() {
 	yearList('hist', 'sys.list_hist');
 	yearList('histold', 'sys.list_hist_old');
 	api.get({k: ['ohp.wspif']}, function(D) { showSource(D['ohp.wspif'] === true); });
+	refreshStorage();
 	api.poll({k: ['state.work']}, function(D) { if('state.work' in D) restoreGate(D['state.work'] === true); });
 	var d = $('drop');
 	['dragenter', 'dragover'].forEach(function(e) { d.addEventListener(e, function(ev) { ev.preventDefault(); d.classList.add('over'); }); });
@@ -212,6 +258,18 @@ window.onload = function() {
 			<div class="rfile"><span class="nm" id="rf-name">settings.bin — файл не выбран</span><input type="file" id="Setup" hidden onchange="pickSetup(this)"><button class="btn2" onclick="$('Setup').click()">Выбрать…</button><button class="btn2 bad" id="btn-restore" onclick="restore()">Восстановить…</button></div></div></section>
 	<section class="card c6"><h3>Веб-интерфейс контроллера</h3>
 		<div class="dl"><div class="l"><b>Откуда контроллер берёт страницы</b><small>переключение действует до перезагрузки; сохраняется записью в EEPROM</small></div><span class="seg2" id="src"><a onclick="setSource(1)">SPI Flash</a><a onclick="setSource(0)">SD-карта</a></span></div>
+		<div class="storage" aria-live="polite">
+			<div class="storage-disk">
+				<div class="row"><b id="storage-flash-label">SPI Flash</b><span id="storage-flash-used"></span></div>
+				<meter id="storage-flash" aria-labelledby="storage-flash-label" min="0" max="100" value="0" hidden></meter>
+				<small id="storage-flash-free">Загрузка данных…</small>
+			</div>
+			<div class="storage-disk">
+				<div class="row"><b id="storage-sd-label">SD-карта</b><span id="storage-sd-used"></span></div>
+				<meter id="storage-sd" aria-labelledby="storage-sd-label" min="0" max="100" value="0" hidden></meter>
+				<small id="storage-sd-free">Загрузка данных…</small>
+			</div>
+		</div>
 		<div class="drop" id="drop"><b>Перетащите файлы сюда</b> или выберите<div id="drop-sel" style="font-size:12px;margin-top:4px"></div><input type="file" id="Files" multiple hidden onchange="addFiles(this.files)"></div>
 		<div class="row" style="gap:10px;flex-wrap:wrap"><button class="btn2 p" id="btn-spi" onclick="sendWeb('SPI_FLASH')">Записать в SPI Flash</button><button class="btn2" id="btn-sd" onclick="sendWeb('SD_CARD')">Записать на SD-карту</button><span class="hint" tabindex="0" data-tip="Если запись в SPI Flash, то будут перезаписаны все данные (добавление файлов невозможно). На SD-карту файлы сохраняются с перезаписью существующих, остальные данные не изменяются.">i</span></div>
 		<div class="up idle" id="up"><div class="line"><span id="up-ic"></span><span id="up-tx">Выберите файлы и нажмите кнопку записи.</span></div><div class="pb" id="up-pb" hidden><i id="up-bar"></i></div></div>
