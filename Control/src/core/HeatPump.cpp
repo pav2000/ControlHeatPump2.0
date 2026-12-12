@@ -1228,6 +1228,14 @@ void HeatPump::StopWait(boolean stop)
   revokeHeating(true); // До ранних выходов, ожидания ХОД и задержек насосов.
   if (stop)
   {
+    // Останов гасит сохранённое «ТН включён» до любых ранних выходов. Иначе STOP в окне
+    // отложенного пуска (состояние pOFF_HP) отменял только таймер, а после сброса boot
+    // снова видел fMH_ON и запускал ТН. Пропажа питания StopWait не вызывает, поэтому
+    // автозапуск работавшего ТН этим не затрагивается.
+    if(GETBIT(motoHour.flags, fMH_ON)) {
+      SETBIT0(motoHour.flags, fMH_ON);
+      save_motoHour();
+    }
     if ((get_State()==pOFF_HP)||(get_State()==pSTOPING_HP)) return;    // Если ТН выключен или выключается ничего не делаем
     journal.jprintf_date("Stopping...\n");
     setState(pSTOPING_HP);  // Состояние выключения

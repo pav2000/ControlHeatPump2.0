@@ -54,6 +54,15 @@ INIT_STOP Error_InitStopWait(bool stopped, bool lost, uint32_t elapsed_ms, uint3
 	return INITSTOP_WAIT;
 }
 
+// Состояние привода d002, при котором он остановлен: 2 - останов, 4 - останов с выбегом
+// (штатный для b091=1, который записывает progFC). 0x0200/0x0400 - те же значения при
+// обратном порядке байт (P400). Проверка допуска к настройкам и ожидание останова при
+// инициализации должны понимать эти состояния одинаково.
+static inline bool OmronDriveStopped(uint16_t state)
+{
+	return state == 2 || state == 4 || state == 0x0200 || state == 0x0400;
+}
+
 // ---------------------------------------------------------------------------
 // ---- ЧАСТОТНЫЙ ПРЕОБРАЗОВАТЕЛЬ ТОЛЬКО ОДНА ШТУКА ВСЕГДА (не массив) ----
 // Задаёт исходные параметры Omron и подготавливает выбранный способ управления.
@@ -148,7 +157,7 @@ int8_t devOmronMX2::initFC()
                 stop_FC();
                 const uint32_t t0 = GetTickCount();
                 for(;;) {
-                    INIT_STOP r = Error_InitStopWait(state == 2 || state == 4, state == ERR_LINK_FC || GETBIT(flags, fErrFC),
+                    INIT_STOP r = Error_InitStopWait(OmronDriveStopped(static_cast<uint16_t>(state)), state == ERR_LINK_FC || GETBIT(flags, fErrFC),
                                                      GetTickCount() - t0, FC_INIT_STOP_WAIT_S * 1000UL);
                     if(r == INITSTOP_DONE) break;
                     if(r == INITSTOP_FAIL) {
@@ -209,9 +218,12 @@ int8_t devOmronMX2::progReg32(uint16_t adrReg, char* nameReg, uint32_t valReg)
 #if !defined(FC_ANALOG_CONTROL) && !defined(DEMO)
 // Читает текущее состояние ТН и команду хода, не опрашивая шину.
 // Возвращает true только при полностью выключенном ТН и снятой команде хода.
+// modWork здесь не проверяется: это последний рассчитанный запрос режима, а не
+// признак выхода. После останова из работы он может остаться pHEAT/pBOILER и
+// навсегда закрыть доступ к настройкам при уже выключенном ТН.
 bool devOmronMX2::settingsHeatPumpStopped() const
 {
-	return HP.get_State() == pOFF_HP && HP.get_modWork() == pOFF && !HP.is_compressor_on();
+	return HP.get_State() == pOFF_HP && !HP.is_compressor_on();
 }
 
 // Проверяет допуск к настройкам и читает статус привода напрямую по Modbus.
@@ -224,7 +236,7 @@ OmronSettingsAccess devOmronMX2::checkSettingsAccess()
 	if(!Modbus.readHoldingRegisters16(FC_MODBUS_ADR, MX2_STATE - 1, &driveState).Succeeded())
 		return OmronSettingsAccess::Unavailable;
 	// Little-endian меняет местами байты даже у 16-битного статуса.
-	if((driveState != 2 && driveState != 0x0200) || !settingsHeatPumpStopped())
+	if(!OmronDriveStopped(driveState) || !settingsHeatPumpStopped())
 		return OmronSettingsAccess::Running;
 	uint16_t endian;
 	if(!Modbus.readHoldingRegisters16(FC_MODBUS_ADR, MX2_P400 - 1, &endian).Succeeded())
